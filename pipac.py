@@ -26,6 +26,8 @@ import re
 import configparser
 from typing import List, Set, Tuple
 
+__version__ = "0.2.5"
+
 
 def get_config_dir() -> str:
     """Get config directory."""
@@ -86,6 +88,13 @@ def create_parser(config: configparser.ConfigParser) -> argparse.ArgumentParser:
         description="Maintain system with package lists.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="More usage info: https://github.com/j4kub5/pipac",
+    )
+
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"pipac {__version__}",
     )
 
     parser.add_argument(
@@ -326,10 +335,25 @@ def main():
         sys.exit(1)
 
     # Parse package lists
-    desired_packages, desired_optional = parse_package_lists(args.package_lists)
+    package_lists = args.package_lists
+    desired_packages, desired_optional = parse_package_lists(package_lists)
 
     # Get currently installed packages
     installed_explicit, installed_optional = get_installed_packages(pm)
+
+    # If no lists are found and -n is passed, offer to create one
+    if args.new and not package_lists:
+        default_list_path = os.path.join(get_config_dir(), "packages.txt")
+        print(f"No package lists found. Create {default_list_path}? (y/N)")
+        if input().lower() == "y":
+            os.makedirs(get_config_dir(), exist_ok=True)
+            with open(default_list_path, "w") as f:
+                f.write("\n".join(sorted(installed_explicit)))
+            print(f"Created {default_list_path} with currently installed packages.")
+            sys.exit(0)
+        else:
+            sys.exit(1)
+
     bad_install_reason = desired_packages.intersection(installed_optional)
 
     if args.new:
