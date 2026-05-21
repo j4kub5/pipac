@@ -6,13 +6,10 @@ import configparser
 import subprocess
 
 from pipac import (
-    parse_package_lists,
+    PackageList,
+    PackageManager,
     get_package_manager,
     get_lists,
-    install_packages,
-    mark_as_deps,
-    mark_as_explicit,
-    remove_orphans,
 )
 
 class TestPipac(unittest.TestCase):
@@ -26,7 +23,9 @@ class TestPipac(unittest.TestCase):
         """
         
         with patch('builtins.open', mock_open(read_data=mock_content)):
-            regular_packages, optional_packages = parse_package_lists(['dummy_path.txt'])
+            pkg_list = PackageList.from_files(['dummy_path.txt'])
+            regular_packages = pkg_list.regular
+            optional_packages = pkg_list.optional
 
         self.assertIn('package1', regular_packages)
         self.assertIn('package2', regular_packages)
@@ -36,9 +35,9 @@ class TestPipac(unittest.TestCase):
 
     def test_parse_package_lists_empty_file(self):
         with patch('builtins.open', mock_open(read_data='')):
-            regular_packages, optional_packages = parse_package_lists(['empty.txt'])
-        self.assertEqual(regular_packages, set())
-        self.assertEqual(optional_packages, set())
+            pkg_list = PackageList.from_files(['empty.txt'])
+        self.assertEqual(pkg_list.regular, set())
+        self.assertEqual(pkg_list.optional, set())
 
     def test_parse_package_lists_only_comments(self):
         mock_content = '''
@@ -47,9 +46,9 @@ class TestPipac(unittest.TestCase):
         ; and another one
         '''
         with patch('builtins.open', mock_open(read_data=mock_content)):
-            regular_packages, optional_packages = parse_package_lists(['comments.txt'])
-        self.assertEqual(regular_packages, set())
-        self.assertEqual(optional_packages, set())
+            pkg_list = PackageList.from_files(['comments.txt'])
+        self.assertEqual(pkg_list.regular, set())
+        self.assertEqual(pkg_list.optional, set())
 
     # --- Tests for get_package_manager ---
 
@@ -57,7 +56,8 @@ class TestPipac(unittest.TestCase):
     def test_get_package_manager_yay(self, mock_run):
         mock_run.return_value = MagicMock(returncode=0)
         pm = get_package_manager()
-        self.assertEqual(pm, "yay")
+        self.assertIsInstance(pm, PackageManager)
+        self.assertEqual(pm.pm, "yay")
         mock_run.assert_called_with(["which", "yay"], capture_output=True)
 
     @patch('subprocess.run')
@@ -67,7 +67,8 @@ class TestPipac(unittest.TestCase):
             MagicMock(returncode=0)   # which paru
         ]
         pm = get_package_manager()
-        self.assertEqual(pm, "paru")
+        self.assertIsInstance(pm, PackageManager)
+        self.assertEqual(pm.pm, "paru")
         self.assertEqual(mock_run.call_count, 2)
 
     @patch('subprocess.run')
@@ -78,7 +79,8 @@ class TestPipac(unittest.TestCase):
             MagicMock(returncode=0)   # which pacman
         ]
         pm = get_package_manager()
-        self.assertEqual(pm, "sudo pacman")
+        self.assertIsInstance(pm, PackageManager)
+        self.assertEqual(pm.pm, "sudo pacman")
         self.assertEqual(mock_run.call_count, 3)
 
     @patch('subprocess.run')
@@ -88,7 +90,8 @@ class TestPipac(unittest.TestCase):
         config.add_section('default')
         config.set('default', 'package_manager', 'my_pm')
         pm = get_package_manager(config)
-        self.assertEqual(pm, 'my_pm')
+        self.assertIsInstance(pm, PackageManager)
+        self.assertEqual(pm.pm, 'my_pm')
         mock_run.assert_called_with(["which", 'my_pm'], capture_output=True)
 
     @patch('subprocess.run')
@@ -107,12 +110,13 @@ class TestPipac(unittest.TestCase):
         lists = get_lists(config)
         self.assertEqual(lists, [])
 
-    # --- Tests for install_packages ---
+    # --- Tests for PackageManager methods ---
     
     @patch('subprocess.run')
-    def test_install_packages(self, mock_run):
+    def test_pm_install(self, mock_run):
+        pm = PackageManager('yay')
         packages = {'pkg1', 'pkg2'}
-        install_packages('yay', packages)
+        pm.install(packages)
         mock_run.assert_called_once()
         args = mock_run.call_args[0][0]
         self.assertIn('yay', args)
@@ -120,33 +124,34 @@ class TestPipac(unittest.TestCase):
         self.assertIn('pkg1', args)
         self.assertIn('pkg2', args)
 
-    # --- Tests for operations ---
-
     @patch('pipac.confirm_operation', return_value=True)
     @patch('subprocess.run')
-    def test_mark_as_deps(self, mock_run, mock_confirm):
+    def test_pm_mark_as_deps(self, mock_run, mock_confirm):
+        pm = PackageManager('yay')
         packages = {'pkg1'}
-        mark_as_deps('yay', packages)
+        pm.mark_as_deps(packages)
         mock_run.assert_called_once()
         self.assertIn('--asdeps', mock_run.call_args[0][0])
 
     @patch('pipac.confirm_operation', return_value=True)
     @patch('subprocess.run')
-    def test_mark_as_explicit(self, mock_run, mock_confirm):
+    def test_pm_mark_as_explicit(self, mock_run, mock_confirm):
+        pm = PackageManager('yay')
         packages = {'pkg1'}
-        mark_as_explicit('yay', packages)
+        pm.mark_as_explicit(packages)
         mock_run.assert_called_once()
         self.assertIn('--asexplicit', mock_run.call_args[0][0])
 
     @patch('subprocess.run')
-    def test_remove_orphans_yay(self, mock_run):
-        remove_orphans('yay')
+    def test_pm_remove_orphans_yay(self, mock_run):
+        pm = PackageManager('yay')
+        pm.remove_orphans()
         mock_run.assert_called_with(['yay', '-Yc'], check=False)
 
     @patch('builtins.input', return_value='y')
     @patch('os.makedirs')
     @patch('builtins.open', new_callable=mock_open)
-    @patch('pipac.get_installed_packages', return_value=({'pkg1', 'pkg2'}, set()))
+    @patch('pipac.PackageManager.get_installed_packages', return_value=({'pkg1', 'pkg2'}, set()))
     def test_main_create_default_list(self, mock_get_packages, mock_open_file, mock_makedirs, mock_input):
         from pipac import main
         # We need to mock args because main calls parser.parse_args()
