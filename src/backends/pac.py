@@ -2,6 +2,7 @@ import subprocess
 import sys
 import configparser
 from typing import Set, Tuple
+from lists import PAC_NAME
 
 def get_package_manager(config: configparser.ConfigParser = None) -> str:
     """Return the preferred package manager if available,
@@ -11,6 +12,8 @@ def get_package_manager(config: configparser.ConfigParser = None) -> str:
     # Check config first
     if config and config.has_option("default", "package_manager"):
         pm = config.get("default", "package_manager").strip()
+        if pm and pm not in ("yay", "paru", "pacman"):
+            raise ValueError(f"Unsupported Arch package manager: {pm}")
         if pm:
             result = subprocess.run(["which", pm], capture_output=True)
             if result.returncode == 0:
@@ -29,30 +32,35 @@ def get_package_manager(config: configparser.ConfigParser = None) -> str:
     raise SystemError("No supported package manager found.")
 
 
-def get_installed_packages(pm: str) -> Tuple[Set[str], Set[str]]:
-    """Return sets of explicitly installed packages and optional dependencies."""
-    # Get explicitly installed packages
-    cmd = f"{pm} -Qe"
-    result = subprocess.run(cmd.split(), capture_output=True, text=True)
+def _query_names(cmd: list[str], *, versions: bool) -> set[str]:
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return set()
+    if result.returncode or result.stderr.strip():
+        raise RuntimeError(f"Arch inventory query failed: {result.stderr.strip() or result.returncode}")
+    names = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != (2 if versions else 1) or not PAC_NAME.fullmatch(parts[0]):
+            raise RuntimeError(f"Unrecognized Arch inventory line: {line!r}")
+        names.add(parts[0])
+    return names
 
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Failed to get explicitly installed \
-        packages: {result.stderr}"
-        )
 
-    explicit = {line.split()[0] for line in result.stdout.splitlines()}
+def get_installed_packages(pm: str) -> tuple[set[str], set[str]]:
+    # Read-only pacman queries do not require sudo.
+    executable = pm.split()[-1]
+    explicit = _query_names([executable, "-Qe"], versions=True)
+    dependencies = _query_names([executable, "-Qd"], versions=True)
+    if explicit & dependencies:
+        raise RuntimeError("Arch package install reasons changed during inventory")
+    return explicit, dependencies
 
-    # Get packages installed as dependencies
-    cmd = f"{pm} -Qd"
-    result = subprocess.run(cmd.split(), capture_output=True, text=True)
 
-    if result.returncode != 0:
-        raise RuntimeError(f"Failed to get optional packages: {result.stderr}")
-
-    optional = {line.split()[0] for line in result.stdout.splitlines()}
-
-    return explicit, optional
+def orphan_names() -> set[str]:
+    return _query_names(["pacman", "-Qdtq"], versions=False)
 
 
 def install_packages(pm: str, packages: Set[str], as_deps: bool = False) -> None:
@@ -66,7 +74,7 @@ def install_packages(pm: str, packages: Set[str], as_deps: bool = False) -> None
     if as_deps:
         cmd.extend(["--asdeps"])
 
-    cmd.extend(packages)
+    cmd.extend(sorted(packages))
 
     try:
         subprocess.run(cmd, check=True)
@@ -83,46 +91,29 @@ def confirm_operation(cmd: list, packages: Set[str], operation: str) -> bool:
 
 
 def remove_orphans(pm: str) -> None:
-    """Remove orphaned packages."""
+    orphans = orphan_names()
+    if not orphans:
+        print("No orphans found.")
+        return
+    if pm in ("yay", "paru"):
+        subprocess.run(["yay", "-Yc"] if pm == "yay" else ["paru", "-c"], check=True)
+        explicit, deps = get_installed_packages(pm)
+        if orphans & (explicit | deps) or orphan_names():
+            raise RuntimeError("Could not verify Arch orphan cleanup; stopped")
+        return
 
-    if "yay" in pm or "paru" in pm:
-        cmd = ["yay", "-Yc"] if "yay" in pm else ["paru", "-c"]
-        try:
-            subprocess.run(cmd, check=True)
-        except subprocess.CalledProcessError as e:
-            print(f"Error removing orphaned packages: {e}", file=sys.stderr)
-            sys.exit(1)
-    else:
-        while True:
-            orphans_result = subprocess.run(
-                ["pacman", "-Qdtq"], capture_output=True, text=True
-            )
-            # pacman -Qdtq returns 1 for an empty result; other errors are fatal.
-            if orphans_result.returncode != 0 and not (
-                orphans_result.returncode == 1
-                and not orphans_result.stdout.strip()
-                and not orphans_result.stderr.strip()
-            ):
-                print(f"Error querying orphaned packages: {orphans_result.stderr}", file=sys.stderr)
-                sys.exit(1)
-            if not orphans_result.stdout.strip():
-                print("No orphans found.")
-                break
-
-            orphans = orphans_result.stdout.strip().split("\n")
-            print(f"Found {len(orphans)} orphaned packages: {', '.join(orphans)}")
-
-            if input("Remove? (y/N): ").strip().lower() not in ("y", "yes"):
-                print("Operation cancelled.")
-                sys.exit(1)
-
-            try:
-                cmd = pm.split() + ["-Rns"] + orphans
-                subprocess.run(cmd, check=True)
-                print(f"Removed {len(orphans)} packages.")
-            except subprocess.CalledProcessError as e:
-                print(f"Error removing packages: {e}", file=sys.stderr)
-                sys.exit(1)
+    while orphans:
+        print(f"Found {len(orphans)} orphaned packages: {', '.join(sorted(orphans))}")
+        if input("Remove? (y/N): ").strip().lower() not in ("y", "yes"):
+            raise SystemExit(1)
+        if orphan_names() != orphans:
+            raise RuntimeError("Arch orphan targets changed; stopped")
+        subprocess.run(pm.split() + ["-Rns", *sorted(orphans)], check=True)
+        explicit, deps = get_installed_packages(pm)
+        if orphans & (explicit | deps):
+            raise RuntimeError("Could not verify Arch orphan removal; stopped")
+        print(f"Verified removal of {len(orphans)} orphaned packages.")
+        orphans = orphan_names()
 
 
 def mark_as_deps(pm: str, packages: Set[str]) -> None:
@@ -132,7 +123,7 @@ def mark_as_deps(pm: str, packages: Set[str]) -> None:
 
     cmd = pm.split()
     cmd.extend(["-D", "--asdeps"])
-    cmd.extend(packages)
+    cmd.extend(sorted(packages))
 
     if not confirm_operation(cmd, packages, "dependencies"):
         print("Operation cancelled.")
@@ -153,7 +144,7 @@ def mark_as_explicit(pm: str, packages: Set[str]) -> None:
 
     cmd = pm.split()
     cmd.extend(["-D", "--asexplicit"])
-    cmd.extend(packages)
+    cmd.extend(sorted(packages))
 
     if not confirm_operation(cmd, packages, "explicit"):
         print("Operation cancelled.")
