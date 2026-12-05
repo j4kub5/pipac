@@ -9,12 +9,22 @@ def get_config_dir() -> str:
     return os.path.join(config_home, "pipac")
 
 
+def _present(path: str) -> bool:
+    # Broken symlinks are present; permission errors must not look like missing lists.
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def load_config() -> configparser.ConfigParser:
     """Load config file."""
     config = configparser.ConfigParser()
     config_file = os.path.join(get_config_dir(), "pipac.ini")
-    if os.path.exists(config_file):
-        config.read(config_file)
+    if _present(config_file):
+        with open(config_file, encoding="utf-8") as file:
+            config.read_file(file)
     return config
 
 
@@ -36,7 +46,7 @@ def get_lists(config: configparser.ConfigParser = None) -> List[str]:
         for name in base_names:
             for ext in extensions:
                 path = os.path.join(config_dir, f"{name}{ext}")
-                if os.path.exists(path):
+                if _present(path):
                     default_lists.append(path)
 
     if config and config.has_section("lists"):
