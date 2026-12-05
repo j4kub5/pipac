@@ -26,6 +26,8 @@ import re
 import configparser
 from typing import List, Set, Tuple
 
+__version__ = "0.2.5"
+
 
 def get_config_dir() -> str:
     """Get config directory."""
@@ -73,7 +75,7 @@ def get_lists(config: configparser.ConfigParser = None) -> List[str]:
     return default_lists
 
 
-def create_parser(config: configparser.ConfigParser) -> argparse.ArgumentParser:
+def create_parser() -> argparse.ArgumentParser:
     """Create and return the argument parser with documentation.
 
     This function sets up the command-line interface for managing
@@ -87,6 +89,8 @@ def create_parser(config: configparser.ConfigParser) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="More usage info: https://github.com/j4kub5/pipac",
     )
+
+    parser.add_argument("--version", action="version", version=f"pipac {__version__}")
 
     parser.add_argument(
         "-p",
@@ -115,7 +119,6 @@ def create_parser(config: configparser.ConfigParser) -> argparse.ArgumentParser:
         "package_lists",
         nargs="*",
         metavar="package_list",
-        default=get_lists(config),
         help="one or more package list files",
     )
 
@@ -237,15 +240,26 @@ def confirm_operation(cmd: list, packages: Set[str], operation: str) -> bool:
 def remove_orphans(pm: str) -> None:
     """Remove orphaned packages."""
 
-    if "yay" in pm:
-        subprocess.run(["yay", "-Yc"], check=False)
-    elif "paru" in pm:
-        subprocess.run(["paru", "-c"], check=False)
+    if "yay" in pm or "paru" in pm:
+        cmd = ["yay", "-Yc"] if "yay" in pm else ["paru", "-c"]
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Error removing orphaned packages: {e}", file=sys.stderr)
+            sys.exit(1)
     else:
         while True:
             orphans_result = subprocess.run(
                 ["pacman", "-Qdtq"], capture_output=True, text=True
             )
+            # pacman -Qdtq returns 1 for an empty result; other errors are fatal.
+            if orphans_result.returncode != 0 and not (
+                orphans_result.returncode == 1
+                and not orphans_result.stdout.strip()
+                and not orphans_result.stderr.strip()
+            ):
+                print(f"Error querying orphaned packages: {orphans_result.stderr}", file=sys.stderr)
+                sys.exit(1)
             if not orphans_result.stdout.strip():
                 print("No orphans found.")
                 break
@@ -253,16 +267,17 @@ def remove_orphans(pm: str) -> None:
             orphans = orphans_result.stdout.strip().split("\n")
             print(f"Found {len(orphans)} orphaned packages: {', '.join(orphans)}")
 
-            if input("Remove? (y/N): ").lower() != "y":
-                break
+            if input("Remove? (y/N): ").strip().lower() not in ("y", "yes"):
+                print("Operation cancelled.")
+                sys.exit(1)
 
             try:
                 cmd = pm.split() + ["-Rns"] + orphans
                 subprocess.run(cmd, check=True)
                 print(f"Removed {len(orphans)} packages.")
-            except subprocess.CalledProcessError:
-                print("Error removing packages.")
-                break
+            except subprocess.CalledProcessError as e:
+                print(f"Error removing packages: {e}", file=sys.stderr)
+                sys.exit(1)
 
 
 def mark_as_deps(pm: str, packages: Set[str]) -> None:
@@ -276,7 +291,7 @@ def mark_as_deps(pm: str, packages: Set[str]) -> None:
 
     if not confirm_operation(cmd, packages, "dependencies"):
         print("Operation cancelled.")
-        return
+        sys.exit(1)
 
     try:
         subprocess.run(cmd, check=True)
@@ -297,7 +312,7 @@ def mark_as_explicit(pm: str, packages: Set[str]) -> None:
 
     if not confirm_operation(cmd, packages, "explicit"):
         print("Operation cancelled.")
-        return
+        sys.exit(1)
 
     try:
         subprocess.run(cmd, check=True)
@@ -307,16 +322,42 @@ def mark_as_explicit(pm: str, packages: Set[str]) -> None:
         sys.exit(1)
 
 
+def initialize_package_list(packages: Set[str]) -> None:
+    """Offer to create the default list, never replacing an existing file."""
+    path = os.path.join(get_config_dir(), "packages.txt")
+    print(f"No package lists found. Create {path}? (y/N)", file=sys.stderr)
+    if input().strip().lower() not in ("y", "yes"):
+        print("Operation cancelled.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        os.makedirs(get_config_dir(), exist_ok=True)
+        with open(path, "x", encoding="utf-8") as f:
+            f.writelines(f"{package}\n" for package in sorted(packages))
+    except OSError as e:
+        print(f"Error creating package list: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Created {path} with currently installed packages.", file=sys.stderr)
+
+
 def main():
-    # Parse command line arguments
-    config = load_config()
-    parser = create_parser(config)
+    # Parse options before loading config, so --version and --help have no side effects.
+    parser = create_parser()
     args = parser.parse_args()
 
     # If no action specified, show help and exit
     if not (args.install or args.prune or args.new or args.orphans):
         parser.print_help()
         sys.exit(0)
+
+    config = load_config()
+    package_lists = args.package_lists or get_lists(config)
+    desired_packages, desired_optional = parse_package_lists(package_lists)
+
+    if args.prune and not desired_packages:
+        print("Error: No regular packages declared. Operation aborted for safety.", file=sys.stderr)
+        sys.exit(1)
 
     # Get package manager
     try:
@@ -325,11 +366,13 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Parse package lists
-    desired_packages, desired_optional = parse_package_lists(args.package_lists)
-
     # Get currently installed packages
     installed_explicit, installed_optional = get_installed_packages(pm)
+
+    if args.new and not package_lists and sys.stdin.isatty() and sys.stdout.isatty():
+        initialize_package_list(installed_explicit)
+        sys.exit(0)
+
     bad_install_reason = desired_packages.intersection(installed_optional)
 
     if args.new:
