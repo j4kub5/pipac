@@ -91,7 +91,15 @@ def main(argv=None):
 
     config = load_config()
     package_lists = args.package_lists or get_lists(config)
-    desired_packages, desired_optional = parse_package_lists(package_lists)
+    try:
+        declarations, desired_optional = parse_package_lists(package_lists)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    desired_packages = declarations["pac"]
+    if declarations["fp"] or declarations["uv"]:
+        print("Error: non-Arch backends not yet wired", file=sys.stderr)
+        sys.exit(1)
 
     if args.prune and not desired_packages:
         print("Error: No regular packages declared. Operation aborted for safety.", file=sys.stderr)
