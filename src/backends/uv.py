@@ -34,15 +34,19 @@ def inventory() -> set[str]:
     return names
 
 
-def install(name: str) -> None:
+def install(name: str) -> set[str]:
     name = normalize_uv(name)
     subprocess.run(["uv", "tool", "install", name], check=True)
-    if name not in inventory():
+    after = inventory()
+    if name not in after:
         raise RuntimeError(f"Could not verify UV installation of {name}")
+    return after
 
 
-def uninstall(name: str) -> None:
+def uninstall(name: str) -> set[str]:
     name = normalize_uv(name)
     subprocess.run(["uv", "tool", "uninstall", name], check=True)
-    if name in inventory():
+    after = inventory()
+    if name in after:
         raise RuntimeError(f"Could not verify UV removal of {name}")
+    return after

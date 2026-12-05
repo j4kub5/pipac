@@ -81,19 +81,23 @@ class MultiCliTests(unittest.TestCase):
     def uninstall_apps(self, scope, refs):
         self.actions.append(("fp remove", sorted(refs)))
         self.apps = {n: values - refs for n, values in self.apps.items() if values - refs}
+        return self.app_inventory(scope)
 
     def install_apps(self, scope, remote, refs):
         self.actions.append(("fp install", sorted(refs)))
         for value in refs:
             self.apps.setdefault(value.split("/")[1], set()).add(value)
+        return self.app_inventory(scope)
 
     def uninstall_tool(self, name):
         self.actions.append(("uv remove", name))
         self.tools.remove(name)
+        return self.tools.copy()
 
     def install_tool(self, name):
         self.actions.append(("uv install", name))
         self.tools.add(name)
+        return self.tools.copy()
 
     def invoke(self, flags, content=None):
         args = flags.split()

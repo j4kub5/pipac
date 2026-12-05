@@ -268,9 +268,8 @@ def _execute(args: argparse.Namespace) -> int:
                 _confirm(f"Remove Flatpak apps in {scope}: " + ", ".join(sorted(fp_targets)))
                 if fp.inventory(scope) != apps:
                     raise RuntimeError("Flatpak removal targets changed after confirmation")
-                fp.uninstall(scope, fp_targets)
                 expected = {name: refs for name, refs in apps.items() if not refs & fp_targets}
-                if fp.inventory(scope) != expected:
+                if fp.uninstall(scope, fp_targets) != expected:
                     raise RuntimeError("Could not verify exact Flatpak removal")
                 print("Verified Flatpak app removal.", file=sys.stderr)
             fp.remove_unused(scope)
@@ -283,9 +282,8 @@ def _execute(args: argparse.Namespace) -> int:
             for name in sorted(uv_targets):
                 if uv.inventory() != expected:
                     raise RuntimeError("UV removal targets changed after confirmation")
-                uv.uninstall(name)
                 expected.remove(name)
-                if uv.inventory() != expected:
+                if uv.uninstall(name) != expected:
                     raise RuntimeError("Could not verify exact UV tool removal")
                 print(f"Verified UV removal of {name}.", file=sys.stderr)
 
@@ -298,15 +296,14 @@ def _execute(args: argparse.Namespace) -> int:
             if missing - resolved.keys():
                 raise RuntimeError("New missing Flatpak app after preflight; rerun PiPac")
             if missing:
-                fp.install(scope, remote, {resolved[name] for name in missing})
-                if not desired["fp"] <= fp.inventory(scope).keys():
+                verified = fp.install(scope, remote, {resolved[name] for name in missing})
+                if verified is None or not desired["fp"] <= verified.keys():
                     raise RuntimeError("Could not verify declared Flatpak apps")
                 print("Verified Flatpak app installation.", file=sys.stderr)
         if "uv" in active:
             for name in sorted(desired["uv"] - uv.inventory()):
                 if name not in uv.inventory():
-                    uv.install(name)
-                    if name not in uv.inventory():
+                    if name not in uv.install(name):
                         raise RuntimeError(f"Could not verify UV installation of {name}")
                     print(f"Verified UV installation of {name}.", file=sys.stderr)
 

@@ -57,23 +57,27 @@ def resolve_missing(scope: str, remote: str, names: set[str]) -> dict[str, str]:
     return resolved
 
 
-def install(scope: str, remote: str, refs: set[str]) -> None:
+def install(scope: str, remote: str, refs: set[str]) -> dict[str, set[str]] | None:
     if not refs:
         return
     subprocess.run(["flatpak", "install", f"--{scope}", remote, *sorted(refs)], check=True)
-    if not refs <= _flatten(inventory(scope)):
+    after = inventory(scope)
+    if not refs <= _flatten(after):
         raise RuntimeError("Could not verify Flatpak installation; stopped")
+    return after
 
 
-def uninstall(scope: str, refs: set[str]) -> None:
+def uninstall(scope: str, refs: set[str]) -> dict[str, set[str]] | None:
     if not refs:
         return
     before = _flatten(inventory(scope))
     if not refs <= before:
         raise RuntimeError("Flatpak removal targets changed; stopped")
     subprocess.run(["flatpak", "uninstall", f"--{scope}", "--app", *sorted(refs)], check=True)
-    if _flatten(inventory(scope)) != before - refs:
+    after = inventory(scope)
+    if _flatten(after) != before - refs:
         raise RuntimeError("Could not verify exact Flatpak removal; stopped")
+    return after
 
 
 def remove_unused(scope: str) -> None:
