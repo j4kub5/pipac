@@ -22,6 +22,9 @@ class IsolatedTest(unittest.TestCase):
         process = patch("pipac.subprocess.run", side_effect=AssertionError("Unexpected subprocess"))
         self.run_command = process.start()
         self.addCleanup(process.stop)
+        detector = patch("shutil.which", return_value=None)
+        detector.start()
+        self.addCleanup(detector.stop)
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
         for context in (redirect_stdout(self.stdout), redirect_stderr(self.stderr)):
@@ -31,7 +34,7 @@ class IsolatedTest(unittest.TestCase):
     def invoke(self, *args):
         with patch("sys.argv", ["pipac", *args]):
             try:
-                pipac.main()
+                return pipac.main() or 0
             except SystemExit as exc:
                 return exc.code
         return 0
@@ -40,13 +43,31 @@ class IsolatedTest(unittest.TestCase):
         return subprocess.CompletedProcess(args, returncode, stdout, stderr)
 
     def simulate(self, explicit="a 1\nb 1\n", deps="c 1\n"):
+        explicit = {line.split()[0] for line in explicit.splitlines()}
+        deps = {line.split()[0] for line in deps.splitlines()}
+
         def run(args, **kwargs):
             if args == ["which", "yay"]:
                 return self.complete(args)
             if args == ["yay", "-Qe"]:
-                return self.complete(args, stdout=explicit)
+                return self.complete(args, stdout="".join(f"{n} 1\n" for n in sorted(explicit)))
             if args == ["yay", "-Qd"]:
-                return self.complete(args, stdout=deps)
+                return self.complete(args, stdout="".join(f"{n} 1\n" for n in sorted(deps)))
+            if args == ["pacman", "-Qdtq"]:
+                return self.complete(args, int(not deps), stdout="".join(f"{n}\n" for n in sorted(deps)))
+            if "-D" in args:
+                names = set(args[args.index("-D") + 2:])
+                if "--asdeps" in args:
+                    explicit.difference_update(names)
+                    deps.update(names)
+                else:
+                    deps.difference_update(names)
+                    explicit.update(names)
+            elif "-S" in args:
+                names = {arg for arg in args[args.index("-S") + 1:] if not arg.startswith("-")}
+                (deps if "--asdeps" in args else explicit).update(names)
+            elif args == ["yay", "-Yc"]:
+                deps.clear()
             return self.complete(args)
         self.run_command.side_effect = run
 
@@ -141,7 +162,7 @@ class BaselineTests(IsolatedTest):
         with patch("builtins.input", return_value="y"):
             self.assertEqual(self.invoke("-poi", self.list_file("a d\n")), 0)
         commands = [c.args[0] for c in self.run_command.call_args_list]
-        self.assertEqual(commands[-3:], [["yay", "-D", "--asdeps", "b"], ["yay", "-Yc"], ["yay", "-S", "--needed", "--sysupgrade", "--refresh", "d"]])
+        self.assertEqual([cmd for cmd in commands if "-D" in cmd or "-Yc" in cmd or "-S" in cmd], [["yay", "-D", "--asdeps", "b"], ["yay", "-Yc"], ["yay", "-S", "--needed", "--sysupgrade", "--refresh", "d"]])
 
     def test_help(self):
         self.assertEqual(self.invoke(), 0)
@@ -214,6 +235,8 @@ class SafetyTests(IsolatedTest):
                         if kw.get("check"):
                             raise subprocess.CalledProcessError(2, args)
                         return self.complete(args, 2)
+                    if args == ["pacman", "-Qdtq"]:
+                        return self.complete(args, stdout="c\n")
                     if args == [pm, "-Qe"]:
                         return self.complete(args, stdout="a 1\n")
                     return self.complete(args)
@@ -229,9 +252,8 @@ class SafetyTests(IsolatedTest):
 
     def test_pacman_orphan_query_error(self):
         self.run_command.side_effect = lambda args, **kw: self.complete(args, 1, stderr="database error")
-        with self.assertRaises(SystemExit) as exc:
+        with self.assertRaises(RuntimeError):
             pipac.remove_orphans("sudo pacman")
-        self.assertEqual(exc.exception.code, 1)
 
     def test_pacman_orphan_cancel(self):
         self.run_command.side_effect = lambda args, **kw: self.complete(args, stdout="x\n")
@@ -244,22 +266,25 @@ class SafetyTests(IsolatedTest):
     def test_pacman_orphan_remove_error(self):
         self.run_command.side_effect = [
             self.complete(["pacman", "-Qdtq"], stdout="x\n"),
+            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
             subprocess.CalledProcessError(2, ["sudo", "pacman", "-Rns", "x"]),
         ]
         with patch("builtins.input", return_value="y"):
-            with self.assertRaises(SystemExit) as exc:
+            with self.assertRaises(subprocess.CalledProcessError):
                 pipac.remove_orphans("sudo pacman")
-        self.assertEqual(exc.exception.code, 1)
 
     def test_pacman_orphan_remove_success(self):
         self.run_command.side_effect = [
             self.complete(["pacman", "-Qdtq"], stdout="x\n"),
+            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
             self.complete(["sudo", "pacman", "-Rns", "x"]),
+            self.complete(["pacman", "-Qe"], 1),
+            self.complete(["pacman", "-Qd"], 1),
             self.complete(["pacman", "-Qdtq"], 1),
         ]
         with patch("builtins.input", return_value="y"):
             pipac.remove_orphans("sudo pacman")
-        self.assertEqual(self.run_command.call_args_list[1], call(["sudo", "pacman", "-Rns", "x"], check=True))
+        self.assertEqual(self.run_command.call_args_list[2], call(["sudo", "pacman", "-Rns", "x"], check=True))
 
     def test_install_failure_stops_optional_install(self):
         self.simulate()
