@@ -32,8 +32,6 @@ def parse_package_lists(paths: list[str]) -> tuple[dict[str, set[str]], set[str]
                         if backend == "pac":
                             if not PAC_NAME.fullmatch(name):
                                 raise ValueError("Invalid Arch package name; use an unqualified identifier")
-                            if name in (regular["pac"] if optional else dependencies):
-                                raise ValueError("Conflicting Arch install reasons")
                         elif backend == "fp":
                             if not FP_NAME.fullmatch(name):
                                 raise ValueError("Invalid Flatpak application ID")
@@ -44,7 +42,8 @@ def parse_package_lists(paths: list[str]) -> tuple[dict[str, set[str]], set[str]
                     except ValueError as exc:
                         raise ValueError(f"{path}:{lineno}: {token!r}: {exc}") from exc
                     (dependencies if optional else regular[backend]).add(name)
-    return regular, dependencies
+    # Explicit declarations take precedence, regardless of file or token order.
+    return regular, dependencies - regular["pac"]
 
 
 def format_entries(packages: dict[str, set[str]]) -> list[str]:
