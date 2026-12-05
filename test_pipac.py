@@ -60,10 +60,10 @@ class BaselineTests(IsolatedTest):
     def test_parse_multiple_lists(self):
         a = self.list_file("a b # comment\n&c\n* heading\n; comment\n")
         b = self.list_file("b d ; comment\n&c &e\n", "second.org")
-        self.assertEqual(pipac.parse_package_lists([a, b]), ({"a", "b", "d"}, {"c", "e"}))
+        self.assertEqual(pipac.parse_package_lists([a, b]), ({"pac": {"a", "b", "d"}, "fp": set(), "uv": set()}, {"c", "e"}))
 
     def test_empty_and_missing_list(self):
-        self.assertEqual(pipac.parse_package_lists([self.list_file("# empty\n")]), (set(), set()))
+        self.assertEqual(pipac.parse_package_lists([self.list_file("# empty\n")]), ({"pac": set(), "fp": set(), "uv": set()}, set()))
         with self.assertRaises(SystemExit) as exc:
             pipac.parse_package_lists([str(self.root / "missing")])
         self.assertEqual(exc.exception.code, 1)
