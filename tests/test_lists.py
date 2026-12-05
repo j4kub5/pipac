@@ -26,9 +26,29 @@ class ListTests(unittest.TestCase):
             with self.subTest(token=token), self.assertRaisesRegex(ValueError, r"packages\.org:2:"):
                 self.parse("# title\n" + token)
 
-    def test_conflicting_arch_reason(self):
-        with self.assertRaisesRegex(ValueError, r"packages\.org:1:"):
-            self.parse("foo &pac:foo")
+    def test_explicit_arch_reason_wins_in_both_orders(self):
+        for content in ("foo &foo", "&foo foo", "pac:foo &pac:foo",
+                        "&pac:foo pac:foo", "foo &pac:foo", "&foo pac:foo",
+                        "&foo &foo foo &pac:foo &bar"):
+            with self.subTest(content=content):
+                expected_deps = {"bar"} if "&bar" in content else set()
+                self.assertEqual(self.parse(content),
+                                 ({"pac": {"foo"}, "fp": set(), "uv": set()}, expected_deps))
+
+    def test_explicit_arch_reason_wins_across_files_in_both_orders(self):
+        other = self.path.with_name("fractal.txt")
+        self.path.write_text("foo &bar fp:org.a.B uv:ruff", encoding="utf-8")
+        other.write_text("&pac:foo &baz", encoding="utf-8")
+        for paths in ([self.path, other], [other, self.path]):
+            with self.subTest(paths=paths):
+                self.assertEqual(lists.parse_package_lists([str(p) for p in paths]),
+                                 ({"pac": {"foo"}, "fp": {"org.a.B"}, "uv": {"ruff"}}, {"bar", "baz"}))
+
+    def test_fractal_duplicate_declaration_regression(self):
+        content = "ocrmypdf &tesseract-data-eng &tesseract-data-pol\ntesseract-data-eng\n"
+        self.assertEqual(self.parse(content),
+                         ({"pac": {"ocrmypdf", "tesseract-data-eng"}, "fp": set(), "uv": set()},
+                          {"tesseract-data-pol"}))
 
     def test_repo_qualified_arch_rejected(self):
         for token in ("extra/foo", "pac:extra/foo", "&extra/foo", "&pac:extra/foo"):

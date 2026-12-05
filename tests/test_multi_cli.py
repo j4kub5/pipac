@@ -157,6 +157,18 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.invoke("-i --backend uv", "uv:ruff uv:black"), 1)
         self.assertIn("verify", self.errors.getvalue().lower())
 
+    def test_prune_does_not_demote_explicit_optional_duplicate(self):
+        self.assertEqual(self.invoke("-p --backend pac", "&a a b"), 0)
+        self.assertEqual(self.explicit, {"a", "b"})
+        self.assertEqual(self.deps, {"c"})
+        self.assertEqual(self.actions, [])
+
+    def test_duplicate_declaration_does_not_report_installed_package_as_new(self):
+        self.assertEqual(self.invoke("-n --backend pac", "a &pac:a"), 1)
+        self.assertEqual(self.output.getvalue(), "b\n")
+        self.assertEqual(self.errors.getvalue(), "")
+        self.assertEqual(self.actions, [])
+
     def test_missing_manager_preflight(self):
         self.which.side_effect = lambda name: None if name == "uv" else "/bin/" + name
         self.assertEqual(self.invoke("-po", "a uv:ruff"), 1)
