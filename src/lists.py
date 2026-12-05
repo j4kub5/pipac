@@ -1,7 +1,7 @@
 import os
 import re
 import sys
-from config import get_config_dir
+import tempfile
 
 BACKENDS = ("pac", "fp", "uv")
 PAC_NAME = re.compile(r"[A-Za-z0-9_@+][A-Za-z0-9@._+-]*")
@@ -56,22 +56,25 @@ def format_entries(packages: dict[str, set[str]]) -> list[str]:
             for backend in BACKENDS for name in sorted(packages.get(backend, set()))]
 
 
-def initialize_package_list(packages: set[str]) -> None:
-    """Offer to create the default list, never replacing an existing file."""
-    path = os.path.join(get_config_dir(), "packages.txt")
+def initialize_package_list(path: str, entries: list[str]) -> bool:
+    """Publish a complete file exclusively, without replacing an existing path."""
     print(f"No package lists found. Create {path}? (y/N)", file=sys.stderr)
     if input().strip().lower() not in ("y", "yes"):
-        print("Operation cancelled.", file=sys.stderr)
-        sys.exit(1)
+        return False
 
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    temporary = None
     try:
-        os.makedirs(get_config_dir(), exist_ok=True)
-        with open(path, "x", encoding="utf-8") as f:
-            f.writelines(f"{package}\n" for package in sorted(packages))
-    except OSError as e:
-        print(f"Error creating package list: {e}", file=sys.stderr)
-        sys.exit(1)
-
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=".pipac-", delete=False) as file:
+            temporary = file.name
+            file.writelines(f"{entry}\n" for entry in entries)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temporary, path)  # Atomic, exclusive publication on Linux.
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
     print(f"Created {path} with currently installed packages.", file=sys.stderr)
-
-
+    return True
