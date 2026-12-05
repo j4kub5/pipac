@@ -4,9 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from pathlib import Path
-from unittest.mock import Mock, patch, call
+from unittest.mock import patch, call
 
 import cli as pipac
 
@@ -302,9 +302,10 @@ class SafetyTests(IsolatedTest):
 
 
 class InitializationTests(IsolatedTest):
+    @contextmanager
     def interactive(self):
-        return patch.multiple("sys", stdin=Mock(isatty=Mock(return_value=True)),
-                              stdout=Mock(isatty=Mock(return_value=True)))
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True):
+            yield
 
     def test_init_creates_sorted_list(self):
         self.simulate(explicit="b 1\na 1\n")
