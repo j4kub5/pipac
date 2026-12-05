@@ -196,6 +196,60 @@ class MultiCliTests(unittest.TestCase):
                          "a\nb\nfp:org.a.B\nfp:org.a.C\nuv:httpie\nuv:ruff\n")
 
 
+    def test_unreadable_config_stops(self):
+        directory = self.root / "pipac"
+        directory.mkdir()
+        (directory / "pipac.ini").mkdir()
+        self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
+        self.manager.assert_not_called()
+        self.assertEqual(self.actions, [])
+
+    def test_broken_config_symlink_stops(self):
+        directory = self.root / "pipac"
+        directory.mkdir()
+        (directory / "pipac.ini").symlink_to(directory / "missing.ini")
+        self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
+        self.manager.assert_not_called()
+        self.assertEqual(self.actions, [])
+
+    def test_inaccessible_default_list_stops(self):
+        directory = self.root / "pipac"
+        directory.mkdir()
+        inaccessible = directory / "packages.txt"
+        inaccessible.write_text("b\n")
+        (directory / "packages.org").write_text("a\n")
+        stat = os.stat
+        lstat = os.lstat
+
+        def guard(operation, path, *args, **kwargs):
+            if os.fspath(path) == str(inaccessible):
+                raise PermissionError("inaccessible list")
+            return operation(path, *args, **kwargs)
+
+        with patch("config.os.stat", side_effect=lambda *a, **k: guard(stat, *a, **k)), \
+                patch("config.os.lstat", side_effect=lambda *a, **k: guard(lstat, *a, **k)):
+            self.assertEqual(self.invoke("-po"), 1)
+        self.manager.assert_not_called()
+        self.assertEqual(self.actions, [])
+
+    def test_broken_default_list_symlink_stops(self):
+        directory = self.root / "pipac"
+        directory.mkdir()
+        (directory / "packages.txt").symlink_to(directory / "missing.txt")
+        (directory / "packages.org").write_text("a\n")
+        self.assertEqual(self.invoke("-po"), 1)
+        self.manager.assert_not_called()
+        self.assertEqual(self.actions, [])
+
+    def test_missing_configured_list_stops(self):
+        directory = self.root / "pipac"
+        directory.mkdir()
+        (directory / "packages.org").write_text("a\n")
+        (directory / "pipac.ini").write_text("[lists]\nmissing=" + str(directory / "missing.txt") + "\n")
+        self.assertEqual(self.invoke("-po"), 1)
+        self.manager.assert_not_called()
+        self.assertEqual(self.actions, [])
+
 class AtomicListTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
