@@ -66,7 +66,7 @@ Package lists are text files; packages are line or space separated. Everything i
 - =fp:org.videolan.VLC= declares a Flatpak app ID (case-sensitive).
 - =uv:ruff= declares a persistent UV tool; names are normalized as Python distribution names.
 
-Version pins, repository-qualified Arch names, branch/architecture selectors, per-package sources, and =&= for Flatpak/UV are not supported. Conflicting Arch reasons and unknown prefixes are rejected. *Do not feed mixed lists to PiPac v0.2.x.*
+Version pins, repository-qualified Arch names, branch/architecture selectors, per-package sources, and =&= for Flatpak/UV are not supported. Unknown prefixes are rejected. If an Arch package appears both as a regular package and as a dependency, the regular declaration takes precedence, regardless of the order of tokens or files. *Do not feed mixed lists to PiPac v0.2.x.*
 
 #+begin_src text
 linux niri pac:emacs
