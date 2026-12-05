@@ -1,4 +1,5 @@
 import os
+import re
 import configparser
 from typing import List
 
@@ -48,3 +49,12 @@ def get_lists(config: configparser.ConfigParser = None) -> List[str]:
     return default_lists
 
 
+
+def flatpak_settings(config: configparser.ConfigParser) -> tuple[str, str]:
+    scope = config.get("flatpak", "scope", fallback="system").strip()
+    remote = config.get("flatpak", "remote", fallback="flathub").strip()
+    if scope not in ("system", "user"):
+        raise ValueError("Flatpak scope must be system or user")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", remote):
+        raise ValueError("Invalid Flatpak remote name")
+    return scope, remote
