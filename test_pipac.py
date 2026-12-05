@@ -148,5 +148,184 @@ class BaselineTests(IsolatedTest):
         self.run_command.assert_not_called()
 
 
+class SafetyTests(IsolatedTest):
+    def assert_no_mutations(self):
+        for command in self.run_command.call_args_list:
+            self.assertTrue(command.args[0][0] == "which" or command.args[0][1] in ("-Qe", "-Qd", "-Qdtq"), command)
+
+    def test_prune_no_lists(self):
+        self.simulate()
+        with patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-poi"), 1)
+        self.assert_no_mutations()
+
+    def test_prune_empty_comments_optional_only(self):
+        self.simulate()
+        for content in ("", "# comment\n; more\n", "&c\n"):
+            with self.subTest(content=content):
+                self.run_command.reset_mock()
+                with patch("builtins.input", return_value="y"):
+                    self.assertEqual(self.invoke("-poi", self.list_file(content)), 1)
+                self.assert_no_mutations()
+
+    def test_standalone_orphans_without_lists(self):
+        self.simulate()
+        self.assertEqual(self.invoke("-o"), 0)
+        self.assertIn(["yay", "-Yc"], [c.args[0] for c in self.run_command.call_args_list])
+
+    def test_refused_prune_stops_orphans_and_install(self):
+        self.simulate()
+        with patch("builtins.input", return_value="n"):
+            self.assertEqual(self.invoke("-poi", self.list_file("a d\n")), 1)
+        self.assert_no_mutations()
+
+    def test_refused_explicit_stops_prune(self):
+        self.simulate()
+        with patch("builtins.input", return_value="n"):
+            self.assertEqual(self.invoke("-po", self.list_file("c\n")), 1)
+        self.assert_no_mutations()
+
+    def test_refused_explicit_stops_install(self):
+        self.simulate()
+        with patch("builtins.input", return_value="n"):
+            self.assertEqual(self.invoke("-i", self.list_file("c d\n")), 1)
+        self.assert_no_mutations()
+
+    def test_failed_mark_stops_orphans(self):
+        self.simulate()
+        original = self.run_command.side_effect
+        def run(args, **kw):
+            if "-D" in args:
+                raise subprocess.CalledProcessError(2, args)
+            return original(args, **kw)
+        self.run_command.side_effect = run
+        with patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-poi", self.list_file("a d\n")), 1)
+        commands = [c.args[0] for c in self.run_command.call_args_list]
+        self.assertNotIn(["yay", "-Yc"], commands)
+        self.assertFalse(any("-S" in cmd for cmd in commands))
+
+    def test_failed_helper_cleanup_stops_install(self):
+        for pm, cleanup in (("yay", ["yay", "-Yc"]), ("paru", ["paru", "-c"])):
+            with self.subTest(pm=pm):
+                self.run_command.reset_mock()
+                def run(args, **kw):
+                    if args == cleanup:
+                        if kw.get("check"):
+                            raise subprocess.CalledProcessError(2, args)
+                        return self.complete(args, 2)
+                    if args == [pm, "-Qe"]:
+                        return self.complete(args, stdout="a 1\n")
+                    return self.complete(args)
+                self.run_command.side_effect = run
+                with patch("pipac.get_package_manager", return_value=pm):
+                    self.assertEqual(self.invoke("-oi", self.list_file("a d\n")), 1)
+                self.assertFalse(any("-S" in c.args[0] for c in self.run_command.call_args_list))
+
+    def test_pacman_no_orphans(self):
+        self.run_command.side_effect = lambda args, **kw: self.complete(args, 1)
+        pipac.remove_orphans("sudo pacman")
+        self.run_command.assert_called_once_with(["pacman", "-Qdtq"], capture_output=True, text=True)
+
+    def test_pacman_orphan_query_error(self):
+        self.run_command.side_effect = lambda args, **kw: self.complete(args, 1, stderr="database error")
+        with self.assertRaises(SystemExit) as exc:
+            pipac.remove_orphans("sudo pacman")
+        self.assertEqual(exc.exception.code, 1)
+
+    def test_pacman_orphan_cancel(self):
+        self.run_command.side_effect = lambda args, **kw: self.complete(args, stdout="x\n")
+        with patch("builtins.input", return_value="n"):
+            with self.assertRaises(SystemExit) as exc:
+                pipac.remove_orphans("sudo pacman")
+        self.assertEqual(exc.exception.code, 1)
+        self.run_command.assert_called_once()
+
+    def test_pacman_orphan_remove_error(self):
+        self.run_command.side_effect = [
+            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
+            subprocess.CalledProcessError(2, ["sudo", "pacman", "-Rns", "x"]),
+        ]
+        with patch("builtins.input", return_value="y"):
+            with self.assertRaises(SystemExit) as exc:
+                pipac.remove_orphans("sudo pacman")
+        self.assertEqual(exc.exception.code, 1)
+
+    def test_pacman_orphan_remove_success(self):
+        self.run_command.side_effect = [
+            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
+            self.complete(["sudo", "pacman", "-Rns", "x"]),
+            self.complete(["pacman", "-Qdtq"], 1),
+        ]
+        with patch("builtins.input", return_value="y"):
+            pipac.remove_orphans("sudo pacman")
+        self.assertEqual(self.run_command.call_args_list[1], call(["sudo", "pacman", "-Rns", "x"], check=True))
+
+    def test_install_failure_stops_optional_install(self):
+        self.simulate()
+        original = self.run_command.side_effect
+        def run(args, **kw):
+            if "-S" in args:
+                raise subprocess.CalledProcessError(2, args)
+            return original(args, **kw)
+        self.run_command.side_effect = run
+        self.assertEqual(self.invoke("-i", self.list_file("a d &e\n")), 1)
+        self.assertEqual(sum("-S" in c.args[0] for c in self.run_command.call_args_list), 1)
+
+
+class InitializationTests(IsolatedTest):
+    def interactive(self):
+        return patch.multiple("sys", stdin=type("TTY", (), {"isatty": lambda self: True})(),
+                              stdout=type("TTYOutput", (io.StringIO,), {"isatty": lambda self: True})())
+
+    def test_init_creates_sorted_list(self):
+        self.simulate(explicit="b 1\na 1\n")
+        with self.interactive(), patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-n"), 0)
+        self.assertEqual((self.root / "pipac" / "packages.txt").read_text(), "a\nb\n")
+        self.assertEqual(len(self.run_command.call_args_list), 3)
+
+    def test_init_decline(self):
+        self.simulate()
+        with self.interactive(), patch("builtins.input", return_value="n"):
+            self.assertEqual(self.invoke("-n"), 1)
+        self.assertFalse((self.root / "pipac" / "packages.txt").exists())
+
+    def test_redirected_output_still_lists_packages(self):
+        self.simulate()
+        with patch("builtins.input", side_effect=AssertionError("Unexpected prompt")):
+            self.assertEqual(self.invoke("-n"), 1)
+        self.assertEqual(set(self.stdout.getvalue().splitlines()), {"a", "b"})
+        self.assertFalse((self.root / "pipac" / "packages.txt").exists())
+
+    def test_redirected_input_still_lists_packages(self):
+        self.simulate()
+        with patch("sys.stdin", io.StringIO()), patch("sys.stdout.isatty", return_value=True), patch("builtins.input", side_effect=AssertionError("Unexpected prompt")):
+            self.assertEqual(self.invoke("-n"), 1)
+        self.assertEqual(set(self.stdout.getvalue().splitlines()), {"a", "b"})
+
+    def test_existing_file_not_overwritten_with_defaults_disabled(self):
+        cfg = self.root / "pipac"
+        cfg.mkdir()
+        (cfg / "pipac.ini").write_text("[default]\nuse_default_lists=false\n")
+        target = cfg / "packages.txt"
+        target.write_text("KEEP\n")
+        self.simulate()
+        with self.interactive(), patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-n"), 1)
+        self.assertEqual(target.read_text(), "KEEP\n")
+
+    def test_version_without_side_effects(self):
+        with patch("pipac.load_config", side_effect=AssertionError("Unexpected config load")):
+            self.assertEqual(self.invoke("--version"), 0)
+        self.assertEqual(self.stdout.getvalue(), "pipac 0.2.5\n")
+        self.assertFalse((self.root / "pipac").exists())
+        self.run_command.assert_not_called()
+
+    def test_short_version_not_reserved(self):
+        self.assertEqual(self.invoke("-v"), 2)
+        self.run_command.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
