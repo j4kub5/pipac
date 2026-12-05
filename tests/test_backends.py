@@ -60,10 +60,18 @@ class FlatpakTests(unittest.TestCase):
         ref = "app/org.a.B/x86_64/stable"
         with patch.object(self.fp, "inventory", side_effect=[{"org.a.B": {ref}}, {}]):
             self.run.side_effect = lambda *a, **k: complete()
-            self.fp.uninstall("user", {ref})
+            self.assertEqual(self.fp.uninstall("user", {ref}), {})
         cmd = self.run.call_args.args[0]
         self.assertEqual(cmd, ["flatpak", "uninstall", "--user", "--app", ref])
         self.assertNotIn("--delete-data", cmd)
+
+    def test_install_returns_verified_inventory(self):
+        ref = "app/org.a.B/x86_64/stable"
+        installed = {"org.a.B": {ref}}
+        self.run.side_effect = lambda *a, **k: complete()
+        with patch.object(self.fp, "inventory", return_value=installed) as inventory:
+            self.assertEqual(self.fp.install("system", "flathub", {ref}), installed)
+        inventory.assert_called_once_with("system")
 
     def test_cancelled_uninstall(self):
         ref = "app/org.a.B/x86_64/stable"
@@ -144,13 +152,13 @@ class UVTests(unittest.TestCase):
     def test_install(self):
         self.run.side_effect = lambda *a, **k: complete()
         with patch.object(self.uv, "inventory", return_value={"ruff"}):
-            self.uv.install("ruff")
+            self.assertEqual(self.uv.install("ruff"), {"ruff"})
         self.assertEqual(self.run.call_args.args[0], ["uv", "tool", "install", "ruff"])
 
     def test_uninstall(self):
         self.run.side_effect = lambda *a, **k: complete()
         with patch.object(self.uv, "inventory", return_value=set()):
-            self.uv.uninstall("ruff")
+            self.assertEqual(self.uv.uninstall("ruff"), set())
         self.assertEqual(self.run.call_args.args[0], ["uv", "tool", "uninstall", "ruff"])
 
     def test_false_success(self):

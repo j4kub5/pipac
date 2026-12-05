@@ -181,6 +181,35 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.invoke("-po --backend fp", "fp:org.a.B"), 1)
         self.fp_uninstall.assert_not_called()
 
+    def test_fp_verified_snapshot_must_match_planned_removal(self):
+        def remove(scope, refs):
+            self.uninstall_apps(scope, refs)
+            return {"org.a.D": {ref("org.a.D")}}
+        self.fp_uninstall.side_effect = remove
+        self.assertEqual(self.invoke("-po --backend fp", "fp:org.a.B"), 1)
+        self.fp_cleanup.assert_not_called()
+
+    def test_uv_verified_snapshot_must_match_planned_removal(self):
+        def remove(name):
+            self.uninstall_tool(name)
+            return {"unexpected"}
+        self.uv_uninstall.side_effect = remove
+        self.assertEqual(self.invoke("-poi --backend uv", "uv:ruff uv:black"), 1)
+        self.uv_install.assert_not_called()
+
+    def test_fp_drift_after_confirmation(self):
+        original = self.app_inventory("system")
+        changed = dict(original, **{"org.a.D": {ref("org.a.D")}})
+        self.fp_inventory.side_effect = [original, original, changed]
+        self.assertEqual(self.invoke("-po --backend fp", "fp:org.a.B"), 1)
+        self.fp_uninstall.assert_not_called()
+
+    def test_uv_drift_after_confirmation(self):
+        original = self.tools.copy()
+        self.uv_inventory.side_effect = [original, original, original | {"new"}]
+        self.assertEqual(self.invoke("-po --backend uv", "uv:ruff"), 1)
+        self.uv_uninstall.assert_not_called()
+
     def test_unused_refusal_stops_all(self):
         self.fp_cleanup.side_effect = RuntimeError("cancelled")
         self.assertEqual(self.invoke("-poi", "a b fp:org.a.B fp:org.a.C uv:ruff uv:black"), 1)
