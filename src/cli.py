@@ -19,13 +19,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import configparser
+import shutil
 import os
 import sys
 import subprocess
-from config import get_config_dir, load_config, get_lists
-from lists import BACKENDS, parse_package_lists, initialize_package_list
+from config import get_config_dir, load_config, get_lists, flatpak_settings
+from lists import BACKENDS, parse_package_lists, initialize_package_list, format_entries
 from backends.pac import (get_package_manager, get_installed_packages, install_packages,
-                          mark_as_deps, mark_as_explicit, remove_orphans)
+                          mark_as_deps, mark_as_explicit, remove_orphans, orphan_names)
+from backends import fp, uv
 
 __version__ = "0.2.5"
 
@@ -50,7 +53,7 @@ def create_parser() -> argparse.ArgumentParser:
         "-p",
         "--prune",
         action="store_true",
-        help="prune packages not in lists (mark them as dependencies)",
+        help="prune Arch install reasons; report undeclared Flatpak apps and UV tools (-po removes them)",
     )
 
     parser.add_argument("-o", "--orphans", action="store_true", help="remove orphans")
@@ -114,92 +117,217 @@ def select_backends(selection: str | None, available: set[str],
     return result
 
 
-def main(argv=None):
-    # Parse options before loading config, so --version and --help have no side effects.
-    parser = create_parser()
-    args = parser.parse_args(argv)
+def _confirm(message: str) -> None:
+    print(message + "? (y/N)", file=sys.stderr)
+    if input().strip().lower() not in ("y", "yes"):
+        raise RuntimeError("Operation cancelled")
 
-    # If no action specified, show help and exit
-    if not (args.install or args.prune or args.new or args.orphans):
-        parser.print_help()
-        sys.exit(0)
 
+def _flatpak_targets(apps: dict[str, set[str]], desired: set[str]) -> set[str]:
+    targets = set()
+    for name in sorted(apps.keys() - desired):
+        if len(apps[name]) != 1:
+            raise RuntimeError(f"Ambiguous undeclared Flatpak app: {name}")
+        targets.update(apps[name])
+    return targets
+
+
+def _mark(pm: str, state: tuple[set[str], set[str]], names: set[str],
+          *, explicit: bool) -> tuple[set[str], set[str]]:
+    if not names:
+        return state
+    if get_installed_packages(pm) != state:
+        raise RuntimeError("Arch install reasons changed; stopped")
+    regular, deps = state
+    if explicit:
+        mark_as_explicit(pm, names)
+        expected = regular | names, deps - names
+    else:
+        mark_as_deps(pm, names)
+        expected = regular - names, deps | names
+    actual = get_installed_packages(pm)
+    if actual != expected:
+        raise RuntimeError("Could not verify Arch install reason change; stopped")
+    print("Verified Arch install reasons.", file=sys.stderr)
+    return actual
+
+
+def _install_arch(pm: str, regular: set[str], deps: set[str]) -> None:
+    state = get_installed_packages(pm)
+    state = _mark(pm, state, regular & state[1], explicit=True)
+    missing = regular - state[0]
+    if missing:
+        install_packages(pm, missing)
+        state = get_installed_packages(pm)
+        if not regular <= state[0]:
+            raise RuntimeError("Could not verify Arch regular package installation")
+        print("Verified Arch regular package installation.", file=sys.stderr)
+    # Re-read after the Arch transaction: it may have installed dependencies.
+    missing_deps = deps - (state[0] | state[1])
+    if missing_deps:
+        install_packages(pm, missing_deps, as_deps=True)
+        explicit, installed_deps = get_installed_packages(pm)
+        if not missing_deps <= installed_deps or not regular <= explicit:
+            raise RuntimeError("Could not verify Arch dependency installation")
+        print("Verified Arch dependency installation.", file=sys.stderr)
+
+
+def _execute(args: argparse.Namespace) -> int:
+    selected = parse_selection(args.backend)
     config = load_config()
-    package_lists = args.package_lists or get_lists(config)
-    try:
-        declarations, desired_optional = parse_package_lists(package_lists)
-    except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
-    desired_packages = declarations["pac"]
-    if declarations["fp"] or declarations["uv"]:
-        print("Error: non-Arch backends not yet wired", file=sys.stderr)
-        sys.exit(1)
+    paths = args.package_lists or get_lists(config)
+    desired, desired_deps = parse_package_lists(paths)
+    if args.prune:
+        # Validate declaration guards before even looking for managers.
+        select_backends(args.backend, selected, desired, desired_deps,
+                        prune=True, install=args.install, orphans=args.orphans, new=args.new)
 
-    if args.prune and not desired_packages:
-        print("Error: No regular packages declared. Operation aborted for safety.", file=sys.stderr)
-        sys.exit(1)
+    available = set()
+    pm = None
+    if "pac" in selected:
+        try:
+            pm = get_package_manager(config)
+            available.add("pac")
+        except SystemError:
+            pass
+    for backend, executable in (("fp", "flatpak"), ("uv", "uv")):
+        if backend in selected and shutil.which(executable):
+            available.add(backend)
+    active = select_backends(args.backend, available, desired, desired_deps,
+                             prune=args.prune, install=args.install,
+                             orphans=args.orphans, new=args.new)
+    if not active:
+        print("No selected backend requires action.", file=sys.stderr)
+        return 0
 
-    # Get package manager
-    try:
-        pm = get_package_manager(config)
-    except SystemError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    # Get currently installed packages
-    installed_explicit, installed_optional = get_installed_packages(pm)
-
-    if args.new and not package_lists and sys.stdin.isatty() and sys.stdout.isatty():
-        initialize_package_list(installed_explicit)
-        sys.exit(0)
-
-    bad_install_reason = desired_packages.intersection(installed_optional)
+    # Complete all relevant read-only queries before the first mutation.
+    scope, remote = flatpak_settings(config) if "fp" in active else ("system", "flathub")
+    pac_state = get_installed_packages(pm) if "pac" in active else (set(), set())
+    apps = fp.inventory(scope) if "fp" in active else {}
+    tools = uv.inventory() if "uv" in active else set()
 
     if args.new:
-        new_packages = installed_explicit - desired_packages
-        print(*new_packages, sep="\n")
-        sys.exit(1)
+        installed = {"pac": pac_state[0], "fp": set(apps), "uv": tools}
+        if not paths and sys.stdin.isatty() and sys.stdout.isatty():
+            print("Selected backends: " + ", ".join(b for b in BACKENDS if b in active),
+                  file=sys.stderr)
+            if "fp" in active:
+                print(f"Flatpak scope: {scope}", file=sys.stderr)
+            path = os.path.join(get_config_dir(), "packages.txt")
+            if not initialize_package_list(path, format_entries(installed)):
+                print("Operation cancelled.", file=sys.stderr)
+                return 1
+            if not config.getboolean("default", "use_default_lists", fallback=True):
+                print("Default lists are disabled; supply packages.txt explicitly or enable them.",
+                      file=sys.stderr)
+            return 0
+        extras = {b: installed[b] - desired[b] for b in BACKENDS}
+        extras["pac"] -= desired_deps
+        sys.stdout.writelines(entry + "\n" for entry in format_entries(extras))
+        return 1
 
-    # Prune packages not in lists
+    fp_targets = set()
+    uv_targets = set()
+    resolved = {}
+    if args.prune and args.orphans:
+        if "fp" in active:
+            fp_targets = _flatpak_targets(apps, desired["fp"])
+        if "uv" in active:
+            uv_targets = tools - desired["uv"]
+    if args.orphans and "pac" in active:
+        orphan_names()  # Validate access to the native orphan inventory.
+    if args.install and "fp" in active:
+        missing = desired["fp"] - apps.keys()
+        if missing:
+            resolved = fp.resolve_missing(scope, remote, missing)
+
     if args.prune:
-        if bad_install_reason:
-            print(
-                f"Fixing install reason to explicit: \
-            {', '.join(sorted(bad_install_reason))}"
-            )
-            mark_as_explicit(pm, bad_install_reason)
-
-        to_prune = installed_explicit - desired_packages
-        if to_prune:
-            print(f"Marking as dependencies: {', '.join(sorted(to_prune))}")
-            mark_as_deps(pm, to_prune)
+        if "pac" in active:
+            pac_state = _mark(pm, pac_state, desired["pac"] & pac_state[1], explicit=True)
+            pac_state = _mark(pm, pac_state, pac_state[0] - desired["pac"], explicit=False)
+        for backend, installed in (("fp", set(apps)), ("uv", tools)):
+            if backend in active:
+                extras = installed - desired[backend]
+                if extras:
+                    print(f"Undeclared {backend} packages: " + ", ".join(sorted(extras)),
+                          file=sys.stderr)
 
     if args.orphans:
-        remove_orphans(pm)
+        if "pac" in active:
+            if get_installed_packages(pm) != pac_state:
+                raise RuntimeError("Arch inventory changed before orphan cleanup; stopped")
+            remove_orphans(pm)
+            after = get_installed_packages(pm)
+            if not (desired["pac"] & pac_state[0]) <= after[0]:
+                raise RuntimeError("Declared Arch packages changed during orphan cleanup")
+            print("Verified Arch orphan cleanup.", file=sys.stderr)
+        if "fp" in active:
+            if fp.inventory(scope) != apps:
+                raise RuntimeError("Flatpak inventory changed; stopped before removal")
+            if fp_targets:
+                _confirm(f"Remove Flatpak apps in {scope}: " + ", ".join(sorted(fp_targets)))
+                if fp.inventory(scope) != apps:
+                    raise RuntimeError("Flatpak removal targets changed after confirmation")
+                fp.uninstall(scope, fp_targets)
+                expected = {name: refs for name, refs in apps.items() if not refs & fp_targets}
+                if fp.inventory(scope) != expected:
+                    raise RuntimeError("Could not verify exact Flatpak removal")
+                print("Verified Flatpak app removal.", file=sys.stderr)
+            fp.remove_unused(scope)
+            print("Verified Flatpak unused cleanup.", file=sys.stderr)
+        if "uv" in active and uv_targets:
+            if uv.inventory() != tools:
+                raise RuntimeError("UV inventory changed; stopped before removal")
+            _confirm("Remove UV tools: " + ", ".join(sorted(uv_targets)))
+            expected = tools.copy()
+            for name in sorted(uv_targets):
+                if uv.inventory() != expected:
+                    raise RuntimeError("UV removal targets changed after confirmation")
+                uv.uninstall(name)
+                expected.remove(name)
+                if uv.inventory() != expected:
+                    raise RuntimeError("Could not verify exact UV tool removal")
+                print(f"Verified UV removal of {name}.", file=sys.stderr)
 
-    # Install missing packages
     if args.install:
-        missing_regular = desired_packages - installed_explicit
-        missing_optional = desired_optional - installed_optional
+        if "pac" in active:
+            _install_arch(pm, desired["pac"], desired_deps)
+        if "fp" in active:
+            current = fp.inventory(scope)
+            missing = desired["fp"] - current.keys()
+            if missing - resolved.keys():
+                raise RuntimeError("New missing Flatpak app after preflight; rerun PiPac")
+            if missing:
+                fp.install(scope, remote, {resolved[name] for name in missing})
+                if not desired["fp"] <= fp.inventory(scope).keys():
+                    raise RuntimeError("Could not verify declared Flatpak apps")
+                print("Verified Flatpak app installation.", file=sys.stderr)
+        if "uv" in active:
+            for name in sorted(desired["uv"] - uv.inventory()):
+                if name not in uv.inventory():
+                    uv.install(name)
+                    if name not in uv.inventory():
+                        raise RuntimeError(f"Could not verify UV installation of {name}")
+                    print(f"Verified UV installation of {name}.", file=sys.stderr)
 
-        if bad_install_reason:
-            print(
-                f"Fixing install reason to explicit: \
-            {', '.join(sorted(bad_install_reason))}"
-            )
-            mark_as_explicit(pm, bad_install_reason)
-            missing_regular = missing_regular - bad_install_reason
-
-        if missing_regular:
-            print(f"Installing packages: {', '.join(sorted(missing_regular))}")
-            install_packages(pm, missing_regular)
-
-        if missing_optional:
-            print(
-                f"Installing optional dependencies: \
-            {', '.join(sorted(missing_optional))}"
-            )
-            install_packages(pm, missing_optional, as_deps=True)
+    return 0
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = create_parser()
+    args = parser.parse_args(argv)
+    if not (args.install or args.prune or args.new or args.orphans):
+        parser.print_help()
+        return 0
+    try:
+        return _execute(args)
+    except KeyboardInterrupt:
+        print("\nInterrupted; completed changes are not rolled back.", file=sys.stderr)
+        return 130
+    except SystemExit as exc:
+        print("Stopped; completed changes are not rolled back.", file=sys.stderr)
+        return exc.code if isinstance(exc.code, int) else 1
+    except (ValueError, RuntimeError, OSError, EOFError, configparser.Error,
+            subprocess.CalledProcessError) as exc:
+        print(f"Error: {exc}. Stopped; completed changes are not rolled back.", file=sys.stderr)
+        return 1
