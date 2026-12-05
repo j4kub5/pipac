@@ -40,12 +40,18 @@ pipac [COMMAND]... [PACKAGE_LIST]...
 
 ** Commands
 - =-h=, =--help= :: display help message
+- =--version= :: display the PiPac version
 - =-p=, =--prune= :: prune packages not in lists (mark them as dependencies)
 - =-o=, =--orphans= :: remove orphans
 - =-i=, =--install= :: install packages from lists that are not currently installed
 - =-n=, =--new= :: print installed explicit packages missing from the lists
 
 =-p=, =-o= and =-i= can be used together. The order of operations is always: prune, orphans, install.
+
+** Safety
+Pruning is refused with exit status 1 when no regular packages are declared (no lists, empty/comment-only lists, or optional-only lists). No package changes are made, even when other flags are supplied. Standalone =-o= remains available.
+
+Declining a PiPac confirmation, or a failing package-manager command, stops the invocation. Already completed operations are not rolled back. For confirmations handled by the package manager itself, PiPac relies on its exit status.
 
 ** Package Lists
 Package lists are text files; packages are line or space separated. Optional dependencies should be prefixed with =&=. Everything in a line after =#=, =*=, =;= is a comment (ignored by the program).
@@ -81,6 +87,11 @@ iwd
 #+end_src
 
 *** Create a package list
+When no lists are found and both standard input and output are terminals, =pipac -n= offers to create =$XDG_CONFIG_HOME/pipac/packages.txt= (or =~/.config/pipac/packages.txt=). It saves explicitly installed packages in alphabetical order and never overwrites an existing file. It does not modify the package database. If default lists are disabled, the generated file must be enabled or supplied explicitly to use it.
+
+With redirected input or output, =-n= retains its existing listing behavior and does not prompt. Successful creation exits with status 0; declining or failing to create the file exits with status 1. The ordinary listing retains its previous exit status 1.
+
+Alternatively, create a list manually:
 #+begin_src bash
   pacman -Qeq > packages.txt
 #+end_src
@@ -142,8 +153,15 @@ After you manually edit the package list(s) you may:
   pipac -n >> ~/.config/pipac/packages.txt
 #+END_SRC
 
+* Development
+Run the isolated tests with:
+#+begin_src bash
+python -m unittest discover -v
+#+end_src
+All package-manager calls are mocked. GitHub Actions runs the suite on Python 3.10 and 3.14 for pushes and pull requests.
+
 * TO-DOs
-- [ ] feature: when no lists are present and =-n= should ask to create =.config/pipac/packages.txt=
+- [X] feature: when no lists are present and =-n= should ask to create =.config/pipac/packages.txt=
 - [X] fix: respect XDG_CONFIG_HOME
 - [X] feature: configuration file (select package manager, select custom lists, use default lists y/n)
 - [X] feature: run yay -Yc (or equivalent) after pruning (=-o= flag)
