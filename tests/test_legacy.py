@@ -150,9 +150,11 @@ class BaselineTests(IsolatedTest):
     def test_mark_commands(self):
         self.simulate()
         with patch("builtins.input", return_value="yes"):
-            pipac.mark_install_reason("yay", {"x"}, explicit=False)
+            pipac.mark_install_reason("yay", {"x"}, explicit=False,
+                                      expected_state=pipac.get_installed_packages("yay"))
             self.run_command.assert_called_with(["yay", "-D", "--asdeps", "x"], check=True)
-            pipac.mark_install_reason("yay", {"x"}, explicit=True)
+            pipac.mark_install_reason("yay", {"x"}, explicit=True,
+                                      expected_state=pipac.get_installed_packages("yay"))
             self.run_command.assert_called_with(["yay", "-D", "--asexplicit", "x"], check=True)
 
     def test_new_lists_only_missing_explicit(self):

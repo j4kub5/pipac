@@ -20,7 +20,7 @@ class FlatpakTests(unittest.TestCase):
         self.run.side_effect = lambda *a, **k: complete("Ref\norg.a.B/x86_64/stable\napp/org.a.B/x86_64/beta\n")
         self.assertEqual(self.fp.inventory("system"),
                          {"org.a.B": {"app/org.a.B/x86_64/stable", "app/org.a.B/x86_64/beta"}})
-        self.assertEqual(self.run.call_args.args[0], ["flatpak", "list", "--app", "--system", "--columns=ref"])
+        self.assertEqual(self.run.call_args.args[0], ["flatpak", "list", "--app", "--system", "--columns=ref:full"])
 
     def test_user_scope(self):
         self.run.side_effect = lambda *a, **k: complete()

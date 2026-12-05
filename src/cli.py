@@ -56,7 +56,7 @@ def create_parser() -> argparse.ArgumentParser:
         help="prune Arch install reasons; report undeclared Flatpak apps and UV tools (-po removes them)",
     )
 
-    parser.add_argument("-o", "--orphans", action="store_true", help="remove orphans")
+    parser.add_argument("-o", "--orphans", action="store_true", help="remove Arch orphans and unused Flatpak runtimes when declared; no UV cleanup")
 
     parser.add_argument(
         "-i",
@@ -69,7 +69,7 @@ def create_parser() -> argparse.ArgumentParser:
         "-n",
         "--new",
         action="store_true",
-        help="print installed explicit packages missing from the lists",
+        help="print undeclared explicit Arch packages, Flatpak apps and UV tools",
     )
 
     parser.add_argument("--backend", metavar="pac,fp,uv",
@@ -105,6 +105,8 @@ def select_backends(selection: str | None, available: set[str],
     required = managed if (prune or install or new) else regular & {"fp"}
     if orphans and selection is not None and "pac" in selected:
         required.add("pac")
+    if new and selection is not None:
+        required |= selected
     if required - available:
         raise ValueError("Unavailable required backend(s): " + ", ".join(sorted(required - available)))
     if not available & selected:
@@ -140,10 +142,10 @@ def _mark(pm: str, state: tuple[set[str], set[str]], names: set[str],
         raise RuntimeError("Arch install reasons changed; stopped")
     regular, deps = state
     if explicit:
-        mark_install_reason(pm, names, explicit=True)
+        mark_install_reason(pm, names, explicit=True, expected_state=state)
         expected = regular | names, deps - names
     else:
-        mark_install_reason(pm, names, explicit=False)
+        mark_install_reason(pm, names, explicit=False, expected_state=state)
         expected = regular - names, deps | names
     actual = get_installed_packages(pm)
     if actual != expected:
@@ -166,10 +168,12 @@ def _install_arch(pm: str, regular: set[str], deps: set[str]) -> None:
     missing_deps = deps - (state[0] | state[1])
     if missing_deps:
         install_packages(pm, missing_deps, as_deps=True)
-        explicit, installed_deps = get_installed_packages(pm)
-        if not missing_deps <= installed_deps or not regular <= explicit:
+        state = get_installed_packages(pm)
+        if not missing_deps <= state[1] or not regular <= state[0]:
             raise RuntimeError("Could not verify Arch dependency installation")
         print("Verified Arch dependency installation.", file=sys.stderr)
+    if not regular <= state[0] or not deps <= (state[0] | state[1]):
+        raise RuntimeError("Could not verify all declared Arch packages")
 
 
 def _execute(args: argparse.Namespace) -> int:
@@ -236,6 +240,8 @@ def _execute(args: argparse.Namespace) -> int:
             uv_targets = tools - desired["uv"]
     if args.orphans and "pac" in active:
         orphan_names()  # Validate access to the native orphan inventory.
+    if args.orphans and "fp" in active:
+        fp.runtime_refs(scope)  # Validate runtime inventory before any mutation.
     if args.install and "fp" in active:
         missing = desired["fp"] - apps.keys()
         if missing:
@@ -301,11 +307,16 @@ def _execute(args: argparse.Namespace) -> int:
                     raise RuntimeError("Could not verify declared Flatpak apps")
                 print("Verified Flatpak app installation.", file=sys.stderr)
         if "uv" in active:
-            for name in sorted(desired["uv"] - uv.inventory()):
-                if name not in uv.inventory():
-                    if name not in uv.install(name):
+            current = uv.inventory()
+            for name in sorted(desired["uv"] - current):
+                current = uv.inventory()
+                if name not in current:
+                    current = uv.install(name)
+                    if name not in current:
                         raise RuntimeError(f"Could not verify UV installation of {name}")
                     print(f"Verified UV installation of {name}.", file=sys.stderr)
+            if not desired["uv"] <= current:
+                raise RuntimeError("Could not verify all declared UV tools")
 
     return 0
 

@@ -32,11 +32,11 @@ def _refs(output: str, kind: str) -> dict[str, set[str]]:
 
 
 def inventory(scope: str) -> dict[str, set[str]]:
-    return _refs(_query(["list", "--app", f"--{scope}", "--columns=ref"]), "app")
+    return _refs(_query(["list", "--app", f"--{scope}", "--columns=ref:full"]), "app")
 
 
-def _runtime_refs(scope: str) -> set[str]:
-    return _flatten(_refs(_query(["list", "--runtime", f"--{scope}", "--columns=ref"]), "runtime"))
+def runtime_refs(scope: str) -> set[str]:
+    return _flatten(_refs(_query(["list", "--runtime", "--all", f"--{scope}", "--columns=ref:full"]), "runtime"))
 
 
 def _flatten(refs: dict[str, set[str]]) -> set[str]:
@@ -47,7 +47,7 @@ def resolve_missing(scope: str, remote: str, names: set[str]) -> dict[str, str]:
     if not names:
         return {}
     # remote-ls defaults to the host architecture.
-    refs = _refs(_query(["remote-ls", "--app", f"--{scope}", "--columns=ref", remote]), "app")
+    refs = _refs(_query(["remote-ls", "--app", f"--{scope}", "--columns=ref:full", remote]), "app")
     resolved = {}
     for name in sorted(names):
         candidates = refs.get(name, set())
@@ -85,19 +85,26 @@ def remove_unused(scope: str) -> None:
     if input().strip().lower() not in ("y", "yes"):
         raise RuntimeError("Operation cancelled")
     before_apps = inventory(scope)
-    before_runtimes = _runtime_refs(scope)
-    result = subprocess.run(["flatpak", "uninstall", f"--{scope}", "--unused", "--assumeyes"],
-                            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
-    for output in (result.stdout, result.stderr):
-        if output:
-            print(output.rstrip(), file=sys.stderr)
-    if result.returncode:
-        raise RuntimeError(f"Flatpak unused cleanup failed ({result.returncode})")
-    after_runtimes = _runtime_refs(scope)
-    if inventory(scope) != before_apps or not after_runtimes <= before_runtimes:
-        raise RuntimeError("Unexpected Flatpak inventory change during cleanup")
-    # There is no documented read-only CLI query for unused refs. A verified
-    # empty runtime set or native no-op is sufficient; otherwise fail closed.
-    if after_runtimes and not (after_runtimes == before_runtimes
-                               and "Nothing unused to uninstall" in result.stdout.splitlines()):
-        raise RuntimeError("Cannot verify all unused Flatpak runtimes were removed; stopped")
+    before_runtimes = runtime_refs(scope)
+    while True:
+        result = subprocess.run(["flatpak", "uninstall", f"--{scope}", "--unused", "--assumeyes"],
+                                capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+        for output in (result.stdout, result.stderr):
+            if output:
+                print(output.rstrip(), file=sys.stderr)
+        if result.returncode:
+            raise RuntimeError(f"Flatpak unused cleanup failed ({result.returncode})")
+        after_runtimes = runtime_refs(scope)
+        if inventory(scope) != before_apps or not after_runtimes <= before_runtimes:
+            raise RuntimeError("Unexpected Flatpak inventory change during cleanup")
+        # A native no-op proves there are no unused refs. Require an unchanged
+        # inventory as well; otherwise the result contradicts the native report.
+        if "Nothing unused to uninstall" in result.stdout.splitlines():
+            if after_runtimes != before_runtimes:
+                raise RuntimeError("Flatpak inventory changed despite native no-op")
+            return
+        # Every retry must follow verified strict progress. This bounds the
+        # number of iterations by the initial number of installed runtime refs.
+        if not after_runtimes < before_runtimes:
+            raise RuntimeError("Cannot verify all unused Flatpak runtimes were removed; stopped")
+        before_runtimes = after_runtimes

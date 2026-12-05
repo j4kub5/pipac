@@ -110,7 +110,8 @@ def remove_orphans(pm: str) -> None:
         orphans = orphan_names()
 
 
-def mark_install_reason(pm: str, packages: set[str], *, explicit: bool) -> None:
+def mark_install_reason(pm: str, packages: set[str], *, explicit: bool,
+                        expected_state: tuple[set[str], set[str]]) -> None:
     """Change the install reason of Arch packages after confirmation."""
     if not packages:
         return
@@ -118,6 +119,8 @@ def mark_install_reason(pm: str, packages: set[str], *, explicit: bool) -> None:
     flag = "--asexplicit" if explicit else "--asdeps"
     cmd = pm.split() + ["-D", flag, *sorted(packages)]
     confirm_operation(cmd)
+    if get_installed_packages(pm) != expected_state:
+        raise RuntimeError("Arch install reasons changed during confirmation; stopped")
     subprocess.run(cmd, check=True)
     label = "explicit" if explicit else "dependencies"
     print(f"Packages successfully marked as {label}.")

@@ -39,6 +39,7 @@ class MultiCliTests(unittest.TestCase):
         self.pac_install = stack.enter_context(patch.object(cli, "install_packages", side_effect=self.install_pac))
         self.fp_inventory = stack.enter_context(patch.object(fp, "inventory", side_effect=self.app_inventory))
         self.resolve = stack.enter_context(patch.object(fp, "resolve_missing", side_effect=self.resolve_refs))
+        self.runtime_refs = stack.enter_context(patch.object(fp, "runtime_refs", return_value=set()))
         self.fp_uninstall = stack.enter_context(patch.object(fp, "uninstall", side_effect=self.uninstall_apps))
         self.fp_cleanup = stack.enter_context(patch.object(fp, "remove_unused", side_effect=lambda scope: self.actions.append(("fp cleanup", scope))))
         self.fp_install = stack.enter_context(patch.object(fp, "install", side_effect=self.install_apps))
@@ -54,7 +55,7 @@ class MultiCliTests(unittest.TestCase):
         self.actions.append(("resolve", sorted(names)))
         return {name: ref(name) for name in names}
 
-    def mark_reason_action(self, pm, names, *, explicit):
+    def mark_reason_action(self, pm, names, *, explicit, expected_state):
         if explicit:
             self.mark_e(pm, names)
         else:
@@ -133,8 +134,8 @@ class MultiCliTests(unittest.TestCase):
         self.assertIn("uv", self.errors.getvalue().lower())
 
     def test_flatpak_runtime_preflight_failure_stops_arch_mutations(self):
-        with patch.object(fp, "_runtime_refs", side_effect=RuntimeError("runtime query failed")):
-            self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
+        self.runtime_refs.side_effect = RuntimeError("runtime query failed")
+        self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
         self.assertEqual(self.actions, [])
         self.assertIn("runtime query failed", self.errors.getvalue())
 
@@ -196,13 +197,13 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
     def test_native_cancel_zero(self):
-        self.mark_reason.side_effect = lambda pm, names, *, explicit: None
+        self.mark_reason.side_effect = lambda pm, names, *, explicit, expected_state: None
         self.assertEqual(self.invoke("-poi --backend pac", "a d"), 1)
         self.assertEqual(self.actions, [])
 
     def test_postcondition_query_failure(self):
-        def mark(pm, names, *, explicit):
-            self.mark_reason_action(pm, names, explicit=explicit)
+        def mark(pm, names, *, explicit, expected_state):
+            self.mark_reason_action(pm, names, explicit=explicit, expected_state=expected_state)
             self.pac_inventory.side_effect = RuntimeError("query failed")
         self.mark_reason.side_effect = mark
         self.assertEqual(self.invoke("-poi --backend pac", "a d"), 1)
