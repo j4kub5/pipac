@@ -19,35 +19,31 @@ def parse_package_lists(paths: list[str]) -> tuple[dict[str, set[str]], set[str]
     regular = {backend: set() for backend in BACKENDS}
     dependencies = set()
     for path in paths:
-        try:
-            with open(path, encoding="utf-8") as file:
-                for lineno, line in enumerate(file, 1):
-                    for token in re.split(r"[#*;]", line, maxsplit=1)[0].split():
-                        optional = token.startswith("&")
-                        name = token[1:] if optional else token
-                        backend, sep, suffix = name.partition(":")
-                        backend, name = (backend, suffix) if sep else ("pac", name)
-                        try:
-                            if optional and backend != "pac":
-                                raise ValueError("Only Arch supports &")
-                            if backend == "pac":
-                                if not PAC_NAME.fullmatch(name):
-                                    raise ValueError("Invalid Arch package name; use an unqualified identifier")
-                                if name in (regular["pac"] if optional else dependencies):
-                                    raise ValueError("Conflicting Arch install reasons")
-                            elif backend == "fp":
-                                if not FP_NAME.fullmatch(name):
-                                    raise ValueError("Invalid Flatpak application ID")
-                            elif backend == "uv":
-                                name = normalize_uv(name)
-                            else:
-                                raise ValueError(f"Unknown backend {backend!r}")
-                        except ValueError as exc:
-                            raise ValueError(f"{path}:{lineno}: {token!r}: {exc}") from exc
-                        (dependencies if optional else regular[backend]).add(name)
-        except OSError as exc:
-            print(f"Error reading package list {path!r}: {exc}", file=sys.stderr)
-            raise SystemExit(1) from exc
+        with open(path, encoding="utf-8") as file:
+            for lineno, line in enumerate(file, 1):
+                for token in re.split(r"[#*;]", line, maxsplit=1)[0].split():
+                    optional = token.startswith("&")
+                    name = token[1:] if optional else token
+                    backend, sep, suffix = name.partition(":")
+                    backend, name = (backend, suffix) if sep else ("pac", name)
+                    try:
+                        if optional and backend != "pac":
+                            raise ValueError("Only Arch supports &")
+                        if backend == "pac":
+                            if not PAC_NAME.fullmatch(name):
+                                raise ValueError("Invalid Arch package name; use an unqualified identifier")
+                            if name in (regular["pac"] if optional else dependencies):
+                                raise ValueError("Conflicting Arch install reasons")
+                        elif backend == "fp":
+                            if not FP_NAME.fullmatch(name):
+                                raise ValueError("Invalid Flatpak application ID")
+                        elif backend == "uv":
+                            name = normalize_uv(name)
+                        else:
+                            raise ValueError(f"Unknown backend {backend!r}")
+                    except ValueError as exc:
+                        raise ValueError(f"{path}:{lineno}: {token!r}: {exc}") from exc
+                    (dependencies if optional else regular[backend]).add(name)
     return regular, dependencies
 
 

@@ -6,7 +6,7 @@ pkgdesc='Declarative package management for Arch, Flatpak and UV'
 arch=('any')
 url='https://github.com/j4kub5/pipac'
 license=('GPL-3.0-or-later')
-depends=('python>=3.10' 'which')
+depends=('python>=3.10')
 optdepends=('flatpak: manage Flatpak applications' 'uv: manage persistent UV tools'
             'yay: manage AUR packages' 'paru: manage AUR packages')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

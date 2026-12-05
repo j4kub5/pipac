@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
-from unittest.mock import patch, call
+from unittest.mock import Mock, patch, call
 
 import cli as pipac
 
@@ -23,7 +23,7 @@ class IsolatedTest(unittest.TestCase):
         self.run_command = process.start()
         self.addCleanup(process.stop)
         detector = patch("shutil.which", return_value=None)
-        detector.start()
+        self.detect = detector.start()
         self.addCleanup(detector.stop)
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
@@ -46,9 +46,9 @@ class IsolatedTest(unittest.TestCase):
         explicit = {line.split()[0] for line in explicit.splitlines()}
         deps = {line.split()[0] for line in deps.splitlines()}
 
+        self.detect.side_effect = lambda name: "/bin/yay" if name == "yay" else None
+
         def run(args, **kwargs):
-            if args == ["which", "yay"]:
-                return self.complete(args)
             if args == ["yay", "-Qe"]:
                 return self.complete(args, stdout="".join(f"{n} 1\n" for n in sorted(explicit)))
             if args == ["yay", "-Qd"]:
@@ -85,9 +85,11 @@ class BaselineTests(IsolatedTest):
 
     def test_empty_and_missing_list(self):
         self.assertEqual(pipac.parse_package_lists([self.list_file("# empty\n")]), ({"pac": set(), "fp": set(), "uv": set()}, set()))
-        with self.assertRaises(SystemExit) as exc:
+        with self.assertRaises(FileNotFoundError):
             pipac.parse_package_lists([str(self.root / "missing")])
-        self.assertEqual(exc.exception.code, 1)
+        self.assertEqual(self.invoke("-po", str(self.root / "missing")), 1)
+        self.assertIn(str(self.root / "missing"), self.stderr.getvalue())
+        self.run_command.assert_not_called()
 
     def test_xdg_config_and_default_lists(self):
         cfg = self.root / "pipac"
@@ -115,16 +117,17 @@ class BaselineTests(IsolatedTest):
     def test_manager_preference(self):
         for available, expected in [("yay", "yay"), ("paru", "paru"), ("pacman", "sudo pacman")]:
             with self.subTest(available=available):
-                self.run_command.side_effect = lambda args, **kw: self.complete(args, int(args[1] != available))
+                self.detect.side_effect = lambda name: "/bin/" + name if name == available else None
                 self.assertEqual(pipac.get_package_manager(), expected)
 
     def test_manager_config_and_missing(self):
         config = configparser.ConfigParser()
         config.read_string("[default]\npackage_manager=paru\n")
-        self.run_command.side_effect = lambda args, **kw: self.complete(args)
+        self.detect.return_value = "/bin/paru"
         self.assertEqual(pipac.get_package_manager(config), "paru")
-        self.run_command.assert_called_with(["which", "paru"], capture_output=True)
-        self.run_command.side_effect = lambda args, **kw: self.complete(args, 1)
+        self.detect.assert_called_once_with("paru")
+        self.run_command.assert_not_called()
+        self.detect.return_value = None
         with self.assertRaises(SystemError):
             pipac.get_package_manager(config)
 
@@ -147,9 +150,9 @@ class BaselineTests(IsolatedTest):
     def test_mark_commands(self):
         self.simulate()
         with patch("builtins.input", return_value="yes"):
-            pipac.mark_as_deps("yay", {"x"})
+            pipac.mark_install_reason("yay", {"x"}, explicit=False)
             self.run_command.assert_called_with(["yay", "-D", "--asdeps", "x"], check=True)
-            pipac.mark_as_explicit("yay", {"x"})
+            pipac.mark_install_reason("yay", {"x"}, explicit=True)
             self.run_command.assert_called_with(["yay", "-D", "--asexplicit", "x"], check=True)
 
     def test_new_lists_only_missing_explicit(self):
@@ -172,7 +175,7 @@ class BaselineTests(IsolatedTest):
 class SafetyTests(IsolatedTest):
     def assert_no_mutations(self):
         for command in self.run_command.call_args_list:
-            self.assertTrue(command.args[0][0] == "which" or command.args[0][1] in ("-Qe", "-Qd", "-Qdtq"), command)
+            self.assertTrue(command.args[0][1] in ("-Qe", "-Qd", "-Qdtq"), command)
 
     def test_prune_no_lists(self):
         self.simulate()
@@ -300,15 +303,15 @@ class SafetyTests(IsolatedTest):
 
 class InitializationTests(IsolatedTest):
     def interactive(self):
-        return patch.multiple("sys", stdin=type("TTY", (), {"isatty": lambda self: True})(),
-                              stdout=type("TTYOutput", (io.StringIO,), {"isatty": lambda self: True})())
+        return patch.multiple("sys", stdin=Mock(isatty=Mock(return_value=True)),
+                              stdout=Mock(isatty=Mock(return_value=True)))
 
     def test_init_creates_sorted_list(self):
         self.simulate(explicit="b 1\na 1\n")
         with self.interactive(), patch("builtins.input", return_value="y"):
             self.assertEqual(self.invoke("-n"), 0)
         self.assertEqual((self.root / "pipac" / "packages.txt").read_text(), "a\nb\n")
-        self.assertEqual(len(self.run_command.call_args_list), 3)
+        self.assertEqual(len(self.run_command.call_args_list), 2)
 
     def test_init_decline(self):
         self.simulate()

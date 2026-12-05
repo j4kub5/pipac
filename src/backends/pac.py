@@ -1,7 +1,7 @@
 import subprocess
+import shutil
 import sys
 import configparser
-from typing import Set, Tuple
 from lists import PAC_NAME
 
 def get_package_manager(config: configparser.ConfigParser = None) -> str:
@@ -15,8 +15,7 @@ def get_package_manager(config: configparser.ConfigParser = None) -> str:
         if pm and pm not in ("yay", "paru", "pacman"):
             raise ValueError(f"Unsupported Arch package manager: {pm}")
         if pm:
-            result = subprocess.run(["which", pm], capture_output=True)
-            if result.returncode == 0:
+            if shutil.which(pm):
                 return "sudo pacman" if pm == "pacman" else pm
             print(
                 f"Warning: Configured package manager '{pm}' not found, falling back to auto-detection",
@@ -25,8 +24,7 @@ def get_package_manager(config: configparser.ConfigParser = None) -> str:
 
     # Auto-detection
     for pm in ["yay", "paru", "pacman"]:
-        result = subprocess.run(["which", pm], capture_output=True)
-        if result.returncode == 0:
+        if shutil.which(pm):
             return "sudo pacman" if pm == "pacman" else pm
 
     raise SystemError("No supported package manager found.")
@@ -63,7 +61,7 @@ def orphan_names() -> set[str]:
     return _query_names(["pacman", "-Qdtq"], versions=False)
 
 
-def install_packages(pm: str, packages: Set[str], as_deps: bool = False) -> None:
+def install_packages(pm: str, packages: set[str], as_deps: bool = False) -> None:
     """Install packages using the specified package manager."""
     if not packages:
         return
@@ -76,18 +74,14 @@ def install_packages(pm: str, packages: Set[str], as_deps: bool = False) -> None
 
     cmd.extend(sorted(packages))
 
-    try:
-        subprocess.run(cmd, check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"Error installing packages: {e}", file=sys.stderr)
-        sys.exit(1)
+    subprocess.run(cmd, check=True)
 
 
-def confirm_operation(cmd: list, packages: Set[str], operation: str) -> bool:
+def confirm_operation(cmd: list[str]) -> None:
     """Ask for operation confirmation."""
     print(f"About to execute: {' '.join(cmd)}")
-    confirm = input("Proceed? (y/N): ").strip().lower()
-    return confirm in ["y", "yes"]
+    if input("Proceed? (y/N): ").strip().lower() not in ("y", "yes"):
+        raise RuntimeError("Operation cancelled.")
 
 
 def remove_orphans(pm: str) -> None:
@@ -116,45 +110,14 @@ def remove_orphans(pm: str) -> None:
         orphans = orphan_names()
 
 
-def mark_as_deps(pm: str, packages: Set[str]) -> None:
-    """Mark packages as dependencies."""
+def mark_install_reason(pm: str, packages: set[str], *, explicit: bool) -> None:
+    """Change the install reason of Arch packages after confirmation."""
     if not packages:
         return
 
-    cmd = pm.split()
-    cmd.extend(["-D", "--asdeps"])
-    cmd.extend(sorted(packages))
-
-    if not confirm_operation(cmd, packages, "dependencies"):
-        print("Operation cancelled.")
-        sys.exit(1)
-
-    try:
-        subprocess.run(cmd, check=True)
-        print("Packages successfully marked as dependencies.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error marking packages as dependencies: {e}", file=sys.stderr)
-        sys.exit(1)
-
-
-def mark_as_explicit(pm: str, packages: Set[str]) -> None:
-    """Mark packages as explicit."""
-    if not packages:
-        return
-
-    cmd = pm.split()
-    cmd.extend(["-D", "--asexplicit"])
-    cmd.extend(sorted(packages))
-
-    if not confirm_operation(cmd, packages, "explicit"):
-        print("Operation cancelled.")
-        sys.exit(1)
-
-    try:
-        subprocess.run(cmd, check=True)
-        print("Packages successfully marked as explicit.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error marking packages as explicit: {e}", file=sys.stderr)
-        sys.exit(1)
-
-
+    flag = "--asexplicit" if explicit else "--asdeps"
+    cmd = pm.split() + ["-D", flag, *sorted(packages)]
+    confirm_operation(cmd)
+    subprocess.run(cmd, check=True)
+    label = "explicit" if explicit else "dependencies"
+    print(f"Packages successfully marked as {label}.")

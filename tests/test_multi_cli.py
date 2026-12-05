@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import cli
 import lists
@@ -32,11 +32,9 @@ class MultiCliTests(unittest.TestCase):
         self.actions = []
         self.pac_inventory = stack.enter_context(patch.object(
             cli, "get_installed_packages", side_effect=lambda pm: (self.explicit.copy(), self.deps.copy())))
-        # create=True makes the RED failure about the integration, not missing patch targets.
-        self.orphan_names = stack.enter_context(patch.object(cli, "orphan_names", create=True,
+        self.orphan_names = stack.enter_context(patch.object(cli, "orphan_names",
                                                             side_effect=lambda: self.deps.copy()))
-        self.mark_explicit = stack.enter_context(patch.object(cli, "mark_as_explicit", side_effect=self.mark_e))
-        self.mark_deps = stack.enter_context(patch.object(cli, "mark_as_deps", side_effect=self.mark_d))
+        self.mark_reason = stack.enter_context(patch.object(cli, "mark_install_reason", side_effect=self.mark_reason_action))
         self.pac_cleanup = stack.enter_context(patch.object(cli, "remove_orphans", side_effect=self.cleanup))
         self.pac_install = stack.enter_context(patch.object(cli, "install_packages", side_effect=self.install_pac))
         self.fp_inventory = stack.enter_context(patch.object(fp, "inventory", side_effect=self.app_inventory))
@@ -55,6 +53,12 @@ class MultiCliTests(unittest.TestCase):
     def resolve_refs(self, scope, remote, names):
         self.actions.append(("resolve", sorted(names)))
         return {name: ref(name) for name in names}
+
+    def mark_reason_action(self, pm, names, *, explicit):
+        if explicit:
+            self.mark_e(pm, names)
+        else:
+            self.mark_d(pm, names)
 
     def mark_e(self, pm, names):
         self.actions.append(("explicit", sorted(names)))
@@ -158,15 +162,15 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
     def test_native_cancel_zero(self):
-        self.mark_deps.side_effect = lambda pm, names: None
+        self.mark_reason.side_effect = lambda pm, names, *, explicit: None
         self.assertEqual(self.invoke("-poi --backend pac", "a d"), 1)
         self.assertEqual(self.actions, [])
 
     def test_postcondition_query_failure(self):
-        def mark(pm, names):
-            self.mark_d(pm, names)
+        def mark(pm, names, *, explicit):
+            self.mark_reason_action(pm, names, explicit=explicit)
             self.pac_inventory.side_effect = RuntimeError("query failed")
-        self.mark_deps.side_effect = mark
+        self.mark_reason.side_effect = mark
         self.assertEqual(self.invoke("-poi --backend pac", "a d"), 1)
         self.assertEqual(self.actions, [("deps", ["b"])])
 

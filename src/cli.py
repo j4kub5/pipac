@@ -27,7 +27,7 @@ import subprocess
 from config import get_config_dir, load_config, get_lists, flatpak_settings
 from lists import BACKENDS, parse_package_lists, initialize_package_list, format_entries
 from backends.pac import (get_package_manager, get_installed_packages, install_packages,
-                          mark_as_deps, mark_as_explicit, remove_orphans, orphan_names)
+                          mark_install_reason, remove_orphans, orphan_names)
 from backends import fp, uv
 
 __version__ = "0.3.0"
@@ -140,10 +140,10 @@ def _mark(pm: str, state: tuple[set[str], set[str]], names: set[str],
         raise RuntimeError("Arch install reasons changed; stopped")
     regular, deps = state
     if explicit:
-        mark_as_explicit(pm, names)
+        mark_install_reason(pm, names, explicit=True)
         expected = regular | names, deps - names
     else:
-        mark_as_deps(pm, names)
+        mark_install_reason(pm, names, explicit=False)
         expected = regular - names, deps | names
     actual = get_installed_packages(pm)
     if actual != expected:
