@@ -23,7 +23,7 @@ import os
 import sys
 import subprocess
 from config import get_config_dir, load_config, get_lists
-from lists import parse_package_lists, initialize_package_list
+from lists import BACKENDS, parse_package_lists, initialize_package_list
 from backends.pac import (get_package_manager, get_installed_packages, install_packages,
                           mark_as_deps, mark_as_explicit, remove_orphans)
 
@@ -69,6 +69,8 @@ def create_parser() -> argparse.ArgumentParser:
         help="print installed explicit packages missing from the lists",
     )
 
+    parser.add_argument("--backend", metavar="pac,fp,uv",
+                        help="select one or more comma-separated backends")
     parser.add_argument(
         "package_lists",
         nargs="*",
@@ -77,6 +79,39 @@ def create_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+def parse_selection(selection: str | None) -> set[str]:
+    selected = set(BACKENDS) if selection is None else set(selection.split(","))
+    if not selected <= set(BACKENDS):
+        raise ValueError("Invalid backend selection; choose pac,fp,uv")
+    return selected
+
+
+def select_backends(selection: str | None, available: set[str],
+                    declared: dict[str, set[str]], pac_deps: set[str], *,
+                    prune: bool, install: bool, orphans: bool, new: bool) -> set[str]:
+    selected = parse_selection(selection)
+    regular = {b for b in selected if declared[b]}
+    managed = regular | ({"pac"} if pac_deps and "pac" in selected else set())
+    if prune:
+        if not regular or (selection is not None and regular != selected):
+            raise ValueError("No regular packages declared for a selected pruning backend")
+        if "pac" in managed and "pac" not in regular:
+            raise ValueError("Arch pruning requires regular packages, not only dependencies")
+    required = managed if (prune or install or new) else regular & {"fp"}
+    if orphans and selection is not None and "pac" in selected:
+        required.add("pac")
+    if required - available:
+        raise ValueError("Unavailable required backend(s): " + ", ".join(sorted(required - available)))
+    if not available & selected:
+        raise ValueError("No selected package manager available")
+    if new:
+        return selected & available
+    result = regular if prune else managed if install else set()
+    if orphans and not prune:
+        result |= (selected & available & {"pac"}) | (regular & {"fp"})
+    return result
 
 
 def main(argv=None):
