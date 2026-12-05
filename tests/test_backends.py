@@ -106,6 +106,67 @@ class FlatpakTests(unittest.TestCase):
         self.assertIn(["flatpak", "uninstall", "--user", "--unused", "--assumeyes"], commands)
         self.assertTrue(all("--system" not in cmd for cmd in commands))
 
+    def test_cleanup_rechecks_until_native_noop_with_retained_runtimes(self):
+        required = "org.a.Platform/x86_64/stable"
+        unused = "org.a.Sdk/x86_64/stable"
+        extension = "org.a.Sdk.Locale/x86_64/stable"
+        runtimes = {required, unused, extension}
+        mutations = []
+        def run(args, **kw):
+            if args[:2] == ["flatpak", "uninstall"]:
+                mutations.append(args)
+                if len(mutations) == 1:
+                    runtimes.remove(unused)
+                elif len(mutations) == 2:
+                    runtimes.remove(extension)
+                else:
+                    return complete("Nothing unused to uninstall\n")
+                return complete("Uninstall complete.\n")
+            if "--runtime" in args:
+                return complete("\n".join(sorted(runtimes)))
+            return complete("org.a.B/x86_64/stable\n")
+        self.run.side_effect = run
+        with patch("builtins.input", return_value="yes") as consent:
+            self.fp.remove_unused("system")
+        consent.assert_called_once()
+        self.assertEqual(runtimes, {required})
+        self.assertEqual(len(mutations), 3)
+        self.assertTrue(all(cmd == ["flatpak", "uninstall", "--system", "--unused", "--assumeyes"]
+                            for cmd in mutations))
+
+    def test_runtime_inventory_includes_extensions_and_full_refs(self):
+        def run(args, **kw):
+            if args[:2] == ["flatpak", "uninstall"]:
+                return complete("Nothing unused to uninstall\n")
+            if "--runtime" in args:
+                if "--all" not in args or "--columns=ref:full" not in args:
+                    return complete(stderr="incomplete inventory options", code=1)
+                return complete("org.a.Platform.Locale/x86_64/stable\n")
+            return complete("org.a.B/x86_64/stable\n")
+        self.run.side_effect = run
+        with patch("builtins.input", return_value="yes"):
+            self.fp.remove_unused("user")
+
+    def test_cleanup_rejects_noop_with_changed_runtimes(self):
+        runtimes = {"org.a.Platform/x86_64/stable"}
+        def run(args, **kw):
+            if args[:2] == ["flatpak", "uninstall"]:
+                runtimes.clear()
+                return complete("Nothing unused to uninstall\n")
+            if "--runtime" in args:
+                return complete("\n".join(runtimes))
+            return complete()
+        self.run.side_effect = run
+        with patch("builtins.input", return_value="yes"), self.assertRaises(RuntimeError):
+            self.fp.remove_unused("system")
+
+    def test_cleanup_does_not_retry_after_native_error(self):
+        self.run.side_effect = lambda *a, **k: (
+            complete(stderr="denied", code=1) if a[0][1] == "uninstall" else complete())
+        with patch("builtins.input", return_value="yes"), self.assertRaises(RuntimeError):
+            self.fp.remove_unused("system")
+        self.assertEqual(sum(c.args[0][1] == "uninstall" for c in self.run.call_args_list), 1)
+
     def test_uncertain_cleanup_stops(self):
         with patch("builtins.input", return_value="yes"):
             def run(args, **kw):

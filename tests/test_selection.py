@@ -55,6 +55,19 @@ class SelectionTests(unittest.TestCase):
     def test_new_precedence(self):
         self.assertEqual(self.select(pac=("foo",), new=True, prune=True, install=True), {"pac", "fp", "uv"})
 
+    def test_explicit_new_requires_every_selected_manager(self):
+        with self.assertRaisesRegex(ValueError, "uv"):
+            self.select("pac,uv", available=("pac",), new=True)
+
+    def test_help_names_all_ecosystems(self):
+        help_text = " ".join(cli.create_parser().format_help().split())
+        new = help_text.split("-n, --new", 1)[1].split("--backend", 1)[0]
+        orphans = help_text.split("-o, --orphans", 1)[1].split("-i, --install", 1)[0]
+        self.assertIn("Flatpak", new)
+        self.assertIn("UV", new)
+        self.assertIn("runtimes", orphans)
+        self.assertIn("UV", orphans)
+
     def test_no_manager(self):
         with self.assertRaises(ValueError):
             self.select(available=(), new=True)

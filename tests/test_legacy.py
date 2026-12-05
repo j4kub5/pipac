@@ -215,6 +215,23 @@ class SafetyTests(IsolatedTest):
             self.assertEqual(self.invoke("-i", self.list_file("c d\n")), 1)
         self.assert_no_mutations()
 
+    def test_arch_drift_during_confirmation_prevents_write(self):
+        self.simulate()
+        original = self.run_command.side_effect
+
+        def confirm(*args):
+            def changed(cmd, **kw):
+                if cmd == ["yay", "-Qe"]:
+                    return self.complete(cmd, stdout="a 1\nb 1\nnew 1\n")
+                return original(cmd, **kw)
+            self.run_command.side_effect = changed
+            return "yes"
+
+        with patch("builtins.input", side_effect=confirm):
+            self.assertEqual(self.invoke("-poi", self.list_file("a\n")), 1)
+        self.assert_no_mutations()
+        self.assertIn("changed", self.stderr.getvalue().lower())
+
     def test_failed_mark_stops_orphans(self):
         self.simulate()
         original = self.run_command.side_effect

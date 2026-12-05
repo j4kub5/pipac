@@ -126,6 +126,36 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(set(self.apps), {"org.a.B", "org.a.D"})
         self.assertEqual(self.tools, {"ruff", "black"})
 
+    def test_missing_explicit_new_backend_reports_error_without_partial_output(self):
+        self.which.side_effect = lambda name: None if name == "uv" else "/bin/" + name
+        self.assertEqual(self.invoke("-n --backend pac,uv", "a"), 1)
+        self.assertEqual(self.output.getvalue(), "")
+        self.assertIn("uv", self.errors.getvalue().lower())
+
+    def test_flatpak_runtime_preflight_failure_stops_arch_mutations(self):
+        with patch.object(fp, "_runtime_refs", side_effect=RuntimeError("runtime query failed")):
+            self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
+        self.assertEqual(self.actions, [])
+        self.assertIn("runtime query failed", self.errors.getvalue())
+
+    def test_arch_final_check_keeps_previously_present_optional(self):
+        def install(pm, names, as_deps=False):
+            self.install_pac(pm, names, as_deps)
+            if as_deps:
+                self.explicit.discard("b")
+        self.pac_install.side_effect = install
+        self.assertEqual(self.invoke("-i --backend pac", "a &b &d"), 1)
+        self.assertIn("verify", self.errors.getvalue().lower())
+
+    def test_uv_final_check_keeps_previously_present_tool(self):
+        def install(name):
+            self.install_tool(name)
+            self.tools.discard("ruff")
+            return self.tools.copy()
+        self.uv_install.side_effect = install
+        self.assertEqual(self.invoke("-i --backend uv", "uv:ruff uv:black"), 1)
+        self.assertIn("verify", self.errors.getvalue().lower())
+
     def test_missing_manager_preflight(self):
         self.which.side_effect = lambda name: None if name == "uv" else "/bin/" + name
         self.assertEqual(self.invoke("-po", "a uv:ruff"), 1)
