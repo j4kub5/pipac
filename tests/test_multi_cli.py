@@ -6,7 +6,6 @@ from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import pipac
 import cli
 import lists
 from backends import fp, uv

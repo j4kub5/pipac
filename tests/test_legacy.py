@@ -8,7 +8,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch, call
 
-import pipac
+import cli as pipac
 
 
 class IsolatedTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class IsolatedTest(unittest.TestCase):
         env = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root)}, clear=False)
         env.start()
         self.addCleanup(env.stop)
-        process = patch("pipac.subprocess.run", side_effect=AssertionError("Unexpected subprocess"))
+        process = patch("cli.subprocess.run", side_effect=AssertionError("Unexpected subprocess"))
         self.run_command = process.start()
         self.addCleanup(process.stop)
         detector = patch("shutil.which", return_value=None)
@@ -95,8 +95,8 @@ class BaselineTests(IsolatedTest):
         (cfg / "packages.md").touch()
         (cfg / "testhost.org").touch()
         custom = self.root / "extra.txt"
-        (cfg / "pipac.ini").write_text("[default]\npackage_manager=paru\n[lists]\nextra=" + str(custom))
-        with patch("pipac.os.uname") as uname:
+        (cfg / "cli.ini").write_text("[default]\npackage_manager=paru\n[lists]\nextra=" + str(custom))
+        with patch("cli.os.uname") as uname:
             uname.return_value.nodename = "testhost"
             config = pipac.load_config()
             self.assertEqual(config.get("default", "package_manager"), "paru")
@@ -241,7 +241,7 @@ class SafetyTests(IsolatedTest):
                         return self.complete(args, stdout="a 1\n")
                     return self.complete(args)
                 self.run_command.side_effect = run
-                with patch("pipac.get_package_manager", return_value=pm):
+                with patch("cli.get_package_manager", return_value=pm):
                     self.assertEqual(self.invoke("-oi", self.list_file("a d\n")), 1)
                 self.assertFalse(any("-S" in c.args[0] for c in self.run_command.call_args_list))
 
@@ -332,7 +332,7 @@ class InitializationTests(IsolatedTest):
     def test_existing_file_not_overwritten_with_defaults_disabled(self):
         cfg = self.root / "pipac"
         cfg.mkdir()
-        (cfg / "pipac.ini").write_text("[default]\nuse_default_lists=false\n")
+        (cfg / "cli.ini").write_text("[default]\nuse_default_lists=false\n")
         target = cfg / "packages.txt"
         target.write_text("KEEP\n")
         self.simulate()
@@ -341,9 +341,9 @@ class InitializationTests(IsolatedTest):
         self.assertEqual(target.read_text(), "KEEP\n")
 
     def test_version_without_side_effects(self):
-        with patch("pipac.load_config", side_effect=AssertionError("Unexpected config load")):
+        with patch("cli.load_config", side_effect=AssertionError("Unexpected config load")):
             self.assertEqual(self.invoke("--version"), 0)
-        self.assertEqual(self.stdout.getvalue(), "pipac 0.2.5\n")
+        self.assertEqual(self.stdout.getvalue(), "pipac 0.3.0\n")
         self.assertFalse((self.root / "pipac").exists())
         self.run_command.assert_not_called()
 

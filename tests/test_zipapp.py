@@ -10,7 +10,7 @@ from pathlib import Path
 
 class ZipappTests(unittest.TestCase):
     def test_build_and_run(self):
-        root = Path(__file__).resolve().parent
+        root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             source = temp / "project"

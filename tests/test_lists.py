@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import pipac  # exposes src/ during the source-layout migration
 import lists
 
 

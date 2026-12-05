@@ -1,7 +1,6 @@
 import configparser
 import unittest
 
-import pipac
 import cli
 import config
 

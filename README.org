@@ -1,11 +1,12 @@
 #+TITLE: pipac - Prune and Install PACkages
 
 * About
-=pipac= (Prune and Install PACkages) is a very simple Python tool that helps maintain a clean system (Arch Linux or similar) by ensuring that explicitly installed packages match user-provided package lists (declarative package management).
+=pipac= (Prune and Install PACkages) is a very simple Python tool that helps maintain a clean system (Arch Linux or similar) by ensuring that explicitly installed packages match user-provided package lists (declarative package management). Since v0.3.0, the same lists also manage Flatpak apps and persistent UV tools.
 
 ** Features
 - maintains system packages based on package lists
-- supports multiple package managers (yay, paru, pacman)
+- supports Arch/AUR (yay, paru, pacman), Flatpak apps and UV tools
+- automatically detects available backends; optionally selects them with =--backend=
 - handles optional dependencies
 - accepts =.txt=, =.md= and =.org= as list formats
 
@@ -25,36 +26,54 @@ The goal was to create a simple tool that does one thing well: make sure that in
 #+BEGIN_SRC bash
 git clone https://github.com/j4kub5/pipac
 cd pipac
-sudo install -Dm755 pipac.py /usr/bin/pipac
+python build.py
+sudo install -Dm755 pipac /usr/bin/pipac
 #+END_SRC
 
 ** AUR
+The v0.3.0 release requires the updated zipapp-based AUR recipe. A template is in =packaging/PKGBUILD.example=; it is not a published AUR update.
+
 #+begin_src bash
 yay -S pipac
 #+end_src
 
 * Usage
 #+BEGIN_SRC
-pipac [COMMAND]... [PACKAGE_LIST]...
+pipac [COMMAND]... [--backend pac,fp,uv] [PACKAGE_LIST]...
 #+END_SRC
 
 ** Commands
 - =-h=, =--help= :: display help message
 - =--version= :: display the PiPac version
-- =-p=, =--prune= :: prune packages not in lists (mark them as dependencies)
-- =-o=, =--orphans= :: remove orphans
+- =-p=, =--prune= :: reconcile Arch install reasons; report undeclared Flatpak apps and UV tools
+- =-o=, =--orphans= :: remove Arch orphans and unused Flatpak runtimes when Flatpak is declared; UV has no orphan operation
 - =-i=, =--install= :: install packages from lists that are not currently installed
-- =-n=, =--new= :: print installed explicit packages missing from the lists
+- =-n=, =--new= :: print installed explicit packages, Flatpak apps and UV tools missing from the lists; takes precedence over mutations
+- =--backend pac,fp,uv= :: restrict operations to a comma-separated subset; default is automatic
 
-=-p=, =-o= and =-i= can be used together. The order of operations is always: prune, orphans, install.
+=-p=, =-o= and =-i= can be used together. The order is prune, cleanup (including confirmed removals of undeclared Flatpak apps and UV tools when =-p= and =-o= are both supplied), then install. For Arch, =-i= retains its existing system-upgrade behavior when installing missing packages. Flatpak/UV only install missing declarations, not upgrade existing ones.
 
 ** Safety
-Pruning is refused with exit status 1 when no regular packages are declared (no lists, empty/comment-only lists, or optional-only lists). No package changes are made, even when other flags are supplied. Standalone =-o= remains available.
+Pruning skips backends with no declarations when selection is automatic. It is refused with exit status 1 for empty selected declarations, optional-only Arch pruning, an explicitly selected pruning backend without regular declarations, invalid declarations, or missing required managers. These checks occur before package changes. Standalone =-o= keeps Arch cleanup available without lists; Flatpak cleanup requires a Flatpak declaration. UV has no cleanup or cache operation.
 
-Declining a PiPac confirmation, or a failing package-manager command, stops the invocation. Already completed operations are not rolled back. For confirmations handled by the package manager itself, PiPac relies on its exit status.
+Declining a PiPac confirmation, a failing package-manager command, unexpected inventory drift, or an unverified result stops the invocation. Already completed operations are not rolled back. Package-manager inventories are refreshed and actual mutations verified even after native exit status 0. Flatpak removal uses exact refs, never deletes user data and never removes an ambiguous undeclared app. Flatpak unused-runtime cleanup requires explicit confirmation. If the native CLI cannot establish that cleanup was complete (for example after removing some runtimes while others remain), PiPac stops rather than pretending success. Real-manager integration remains a release gate.
 
 ** Package Lists
-Package lists are text files; packages are line or space separated. Optional dependencies should be prefixed with =&=. Everything in a line after =#=, =*=, =;= is a comment (ignored by the program).
+Package lists are text files; packages are line or space separated. Everything in a line after =#=, =*=, =;= is a comment (ignored by the program).
+
+- Bare names or =pac:name= declare Arch packages (including AUR via the selected helper).
+- =&name= or =&pac:name= declare Arch dependencies only.
+- =fp:org.videolan.VLC= declares a Flatpak app ID (case-sensitive).
+- =uv:ruff= declares a persistent UV tool; names are normalized as Python distribution names.
+
+Version pins, repository-qualified Arch names, branch/architecture selectors, per-package sources, and =&= for Flatpak/UV are not supported. Conflicting Arch reasons and unknown prefixes are rejected. *Do not feed mixed lists to PiPac v0.2.x.*
+
+#+begin_src text
+linux niri pac:emacs
+&python-pip
+fp:org.videolan.VLC
+uv:ruff uv:httpie
+#+end_src
 
 *** Example package lists
 **** txt
@@ -87,9 +106,9 @@ iwd
 #+end_src
 
 *** Create a package list
-When no lists are found and both standard input and output are terminals, =pipac -n= offers to create =$XDG_CONFIG_HOME/pipac/packages.txt= (or =~/.config/pipac/packages.txt=). It saves explicitly installed packages in alphabetical order and never overwrites an existing file. It does not modify the package database. If default lists are disabled, the generated file must be enabled or supplied explicitly to use it.
+When no lists are found and both standard input and output are terminals, =pipac -n= offers to create =$XDG_CONFIG_HOME/pipac/packages.txt= (or =~/.config/pipac/packages.txt=). It saves installed explicit Arch packages, Flatpak apps and UV tools from selected backends in deterministic order (Arch, Flatpak, UV; sorted within each group). It publishes the complete file atomically and never overwrites an existing file. It does not modify the package database. If default lists are disabled, the generated file must be enabled or supplied explicitly to use it.
 
-With redirected input or output, =-n= retains its existing listing behavior and does not prompt. Successful creation exits with status 0; declining or failing to create the file exits with status 1. The ordinary listing retains its previous exit status 1.
+With redirected input or output, =-n= prints only undeclared identifiers, one per line (empty output if none), and does not prompt. Declared Arch dependencies are excluded from this output even if installed explicitly. Backend prefixes are preserved for Flatpak and UV; Arch names are bare. Diagnostics go to stderr. Successful creation exits with status 0; declining or failing to create the file exits with status 1. The ordinary listing retains its previous exit status 1.
 
 Alternatively, create a list manually:
 #+begin_src bash
@@ -122,6 +141,11 @@ package_manager = yay
 # Use defaults lists (see [Default pagkage lists] section)
 use_default_lists = true
 
+[flatpak]
+# Optional. system (default) or user; installation remote defaults to flathub.
+scope = system
+remote = flathub
+
 [lists]
 # Additional package lists
 temporary_packages = ~/.config/pipac/temp.txt
@@ -129,6 +153,8 @@ work_packages = /home/user/work-packages.md
 gaming_packages = ~/.config/pipac/games.org
 
 #+end_src
+
+Flatpak scope applies to all operations; the remote applies only to new installs. Existing apps from another remote count as installed. UV manages =uv tool= only (not project virtual environments, uvx, pip or cache).
 
 ** Examples
 After you manually edit the package list(s) you may:
@@ -149,6 +175,10 @@ After you manually edit the package list(s) you may:
   # Combine prune and install
   pipac -ip packages.txt $HOSTNAME.txt
 
+  # Only inspect UV tools or manage Flatpak and UV without touching Arch
+  pipac -n --backend uv
+  pipac -i --backend fp,uv
+
   # Add packages you installed manually to a list
   pipac -n >> ~/.config/pipac/packages.txt
 #+END_SRC
@@ -156,9 +186,11 @@ After you manually edit the package list(s) you may:
 * Development
 Run the isolated tests with:
 #+begin_src bash
-python -m unittest discover -v
+PYTHONPATH=src python -m unittest discover -s tests -v
+python src --help
+python build.py
 #+end_src
-All package-manager calls are mocked. GitHub Actions runs the suite on Python 3.10 and 3.14 for pushes and pull requests.
+All package-manager calls are mocked. GitHub Actions runs the suite on Python 3.10 and 3.14 with two hash seeds for pushes and pull requests. The zipapp tests build and execute the artifact without package-manager calls. Before release, validate the native-manager behavior in a disposable Arch installation.
 
 * TO-DOs
 - [X] feature: when no lists are present and =-n= should ask to create =.config/pipac/packages.txt=

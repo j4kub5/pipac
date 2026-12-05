@@ -2,7 +2,6 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-import pipac
 
 
 def complete(stdout="", stderr="", code=0):

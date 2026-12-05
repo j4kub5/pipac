@@ -30,7 +30,7 @@ from backends.pac import (get_package_manager, get_installed_packages, install_p
                           mark_as_deps, mark_as_explicit, remove_orphans, orphan_names)
 from backends import fp, uv
 
-__version__ = "0.2.5"
+__version__ = "0.3.0"
 
 def create_parser() -> argparse.ArgumentParser:
     """Create and return the argument parser with documentation.
