@@ -95,7 +95,7 @@ class BaselineTests(IsolatedTest):
         (cfg / "packages.md").touch()
         (cfg / "testhost.org").touch()
         custom = self.root / "extra.txt"
-        (cfg / "cli.ini").write_text("[default]\npackage_manager=paru\n[lists]\nextra=" + str(custom))
+        (cfg / "pipac.ini").write_text("[default]\npackage_manager=paru\n[lists]\nextra=" + str(custom))
         with patch("cli.os.uname") as uname:
             uname.return_value.nodename = "testhost"
             config = pipac.load_config()
@@ -332,7 +332,7 @@ class InitializationTests(IsolatedTest):
     def test_existing_file_not_overwritten_with_defaults_disabled(self):
         cfg = self.root / "pipac"
         cfg.mkdir()
-        (cfg / "cli.ini").write_text("[default]\nuse_default_lists=false\n")
+        (cfg / "pipac.ini").write_text("[default]\nuse_default_lists=false\n")
         target = cfg / "packages.txt"
         target.write_text("KEEP\n")
         self.simulate()
