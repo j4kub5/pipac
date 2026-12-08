@@ -1,0 +1,26 @@
+# Orphan cleanup and removal consent — approved design
+
+Approved in discussion on 2026-12-08, D-01–D-09. Applies to PR #2 (v0.3.0). Motivating observation on Fractal: pacman -Qdtq reports libxml2-legacy, yay -Yc returns 0 but leaves it installed, and pacman -R --print accepts its removal. The exact yay v13.1.0 implementation was not verified; no dependency on that hypothesis.
+
+## Approaches
+- Selected: iterative native pacman query and nonrecursive removal, independent of AUR helper. One consistent source of truth; conservative about optional dependencies; no custom solver.
+- Rejected: delegate cleanup to yay/paru while verifying pacman orphans; these algorithms need not agree.
+- Rejected: implement a dependency graph/resolver in PiPac; unnecessary complexity.
+
+## Approved behavior
+- D-01: clean only pacman -Qdtq orphans absent from the union of regular and & Arch declarations, including standalone -o. With no lists, the protected set is empty. Do not remove and reinstall declared dependencies.
+- D-02: sudo pacman -R, without -s or -n (preserve pacsave).
+- D-03 as superseded by D-05: PiPac asks per iteration; after affirmative consent and target revalidation, run sudo pacman -R --noconfirm with exact sorted names. No double confirmation.
+- D-04: explicit refusal skips the remaining cleanup operation, technical failure stops the invocation, without rollback.
+- D-06: after refusal, other cleanup operations and installations, including Arch installation, continue.
+- D-07: explicit refusal does not make the exit code nonzero when remaining operations succeed. Technical errors return 1, interrupt 130.
+- D-08: verify exact Arch installed-name sets and installation reasons before/after each removal; no unexpected removal, addition or reason change. Requery orphans after each successful iteration.
+- D-09: same removal-refusal semantics for Flatpak app removal, Flatpak unused-runtime cleanup, and UV removal. Existing scope/ref validation and native runtime progress checks remain. No change to confirmation semantics of installation, reason marking or list initialization.
+
+## Implementation choices (proposed in plan, not additional user approvals)
+Treat Flatpak app removal and unused-runtime cleanup as distinct operations: decline one, still offer the other. UV consent covers the whole displayed tool batch. Use a bool result for cleanup success vs explicit skip, exceptions for technical errors; EOF is not an explicit refusal. For Flatpak app removal, avoid a second native confirmation via --assumeyes after consent and revalidation, without --delete-data. Preserve existing Flatpak runtime consent scope and verification. Only use noninteractive removal flags after affirmative PiPac consent. No new configuration, dependencies, flags, or release. Python >=3.10, standard library, existing unittest and zipapp.
+ 
+## Limits
+Iterative -Qdtq does not discover isolated dependency cycles. Protection covers declared names, not undocumented manual consumers; native dependency validation remains enabled. Snapshot/requery mitigates but cannot eliminate concurrent package changes before the native transaction; no bypass of pacman's checks and no promise of rollback. Exact Arch verification concerns package identities and reasons, not versions or filesystem content. Native manager behavior needs real-host verification before merge.
+
+Reference: https://wiki.archlinux.org/title/Pacman/Tips_and_tricks#Removing_unused_packages_(orphans)
