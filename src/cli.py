@@ -119,10 +119,9 @@ def select_backends(selection: str | None, available: set[str],
     return result
 
 
-def _confirm(message: str) -> None:
+def _confirm(message: str) -> bool:
     print(message + "? (y/N)", file=sys.stderr)
-    if input().strip().lower() not in ("y", "yes"):
-        raise RuntimeError("Operation cancelled")
+    return input().strip().lower() in ("y", "yes")
 
 
 def _flatpak_targets(apps: dict[str, set[str]], desired: set[str]) -> set[str]:
@@ -274,27 +273,32 @@ def _execute(args: argparse.Namespace) -> int:
             if fp.inventory(scope) != apps:
                 raise RuntimeError("Flatpak inventory changed; stopped before removal")
             if fp_targets:
-                _confirm(f"Remove Flatpak apps in {scope}: " + ", ".join(sorted(fp_targets)))
-                if fp.inventory(scope) != apps:
-                    raise RuntimeError("Flatpak removal targets changed after confirmation")
-                expected = {name: refs for name, refs in apps.items() if not refs & fp_targets}
-                if fp.uninstall(scope, fp_targets) != expected:
-                    raise RuntimeError("Could not verify exact Flatpak removal")
-                print("Verified Flatpak app removal.", file=sys.stderr)
-            fp.remove_unused(scope)
-            print("Verified Flatpak unused cleanup.", file=sys.stderr)
+                if _confirm(f"Remove Flatpak apps in {scope}: " + ", ".join(sorted(fp_targets))):
+                    if fp.inventory(scope) != apps:
+                        raise RuntimeError("Flatpak removal targets changed after confirmation")
+                    expected = {name: refs for name, refs in apps.items() if not refs & fp_targets}
+                    if fp.uninstall(scope, fp_targets) != expected:
+                        raise RuntimeError("Could not verify exact Flatpak removal")
+                    print("Verified Flatpak app removal.", file=sys.stderr)
+                else:
+                    print("Flatpak app removal skipped by user.", file=sys.stderr)
+            completed = fp.remove_unused(scope)
+            print("Verified Flatpak unused cleanup." if completed else
+                  "Flatpak unused cleanup skipped by user.", file=sys.stderr)
         if "uv" in active and uv_targets:
             if uv.inventory() != tools:
                 raise RuntimeError("UV inventory changed; stopped before removal")
-            _confirm("Remove UV tools: " + ", ".join(sorted(uv_targets)))
-            expected = tools.copy()
-            for name in sorted(uv_targets):
-                if uv.inventory() != expected:
-                    raise RuntimeError("UV removal targets changed after confirmation")
-                expected.remove(name)
-                if uv.uninstall(name) != expected:
-                    raise RuntimeError("Could not verify exact UV tool removal")
-                print(f"Verified UV removal of {name}.", file=sys.stderr)
+            if _confirm("Remove UV tools: " + ", ".join(sorted(uv_targets))):
+                expected = tools.copy()
+                for name in sorted(uv_targets):
+                    if uv.inventory() != expected:
+                        raise RuntimeError("UV removal targets changed after confirmation")
+                    expected.remove(name)
+                    if uv.uninstall(name) != expected:
+                        raise RuntimeError("Could not verify exact UV tool removal")
+                    print(f"Verified UV removal of {name}.", file=sys.stderr)
+            else:
+                print("UV tool removal skipped by user.", file=sys.stderr)
 
     if args.install:
         if "pac" in active:

@@ -73,19 +73,21 @@ def uninstall(scope: str, refs: set[str]) -> dict[str, set[str]] | None:
     before = _flatten(inventory(scope))
     if not refs <= before:
         raise RuntimeError("Flatpak removal targets changed; stopped")
-    subprocess.run(["flatpak", "uninstall", f"--{scope}", "--app", *sorted(refs)], check=True)
+    subprocess.run(["flatpak", "uninstall", f"--{scope}", "--app", "--assumeyes", *sorted(refs)], check=True)
     after = inventory(scope)
     if _flatten(after) != before - refs:
         raise RuntimeError("Could not verify exact Flatpak removal; stopped")
     return after
 
 
-def remove_unused(scope: str) -> None:
-    print(f"Remove unused Flatpak runtimes in {scope} scope? (y/N)", file=sys.stderr)
-    if input().strip().lower() not in ("y", "yes"):
-        raise RuntimeError("Operation cancelled")
+def remove_unused(scope: str) -> bool:
     before_apps = inventory(scope)
     before_runtimes = runtime_refs(scope)
+    print(f"Remove unused Flatpak runtimes in {scope} scope? (y/N)", file=sys.stderr)
+    if input().strip().lower() not in ("y", "yes"):
+        return False
+    if inventory(scope) != before_apps or runtime_refs(scope) != before_runtimes:
+        raise RuntimeError("Flatpak inventory changed during confirmation; stopped")
     while True:
         result = subprocess.run(["flatpak", "uninstall", f"--{scope}", "--unused", "--assumeyes"],
                                 capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
@@ -102,7 +104,7 @@ def remove_unused(scope: str) -> None:
         if "Nothing unused to uninstall" in result.stdout.splitlines():
             if after_runtimes != before_runtimes:
                 raise RuntimeError("Flatpak inventory changed despite native no-op")
-            return
+            return True
         # Every retry must follow verified strict progress. This bounds the
         # number of iterations by the initial number of installed runtime refs.
         if not after_runtimes < before_runtimes:
