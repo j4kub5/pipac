@@ -71,9 +71,10 @@ class MultiCliTests(unittest.TestCase):
         self.explicit -= names
         self.deps |= names
 
-    def cleanup(self, pm):
+    def cleanup(self, pm, protected):
         self.actions.append(("pac cleanup", pm))
-        self.deps.clear()
+        self.deps.intersection_update(protected)
+        return True
 
     def install_pac(self, pm, names, as_deps=False):
         self.actions.append(("pac install deps" if as_deps else "pac install", sorted(names)))
@@ -121,7 +122,7 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.invoke("-poi", "a d &c fp:org.a.B fp:org.a.D uv:ruff uv:black"), 0)
         self.assertEqual([x[0] for x in self.actions],
                          ["resolve", "deps", "pac cleanup", "fp remove", "fp cleanup",
-                          "uv remove", "pac install", "pac install deps", "fp install", "uv install"])
+                          "uv remove", "pac install", "fp install", "uv install"])
         self.assertEqual(self.explicit, {"a", "d"})
         self.assertEqual(self.deps, {"c"})
         self.assertEqual(set(self.apps), {"org.a.B", "org.a.D"})
@@ -200,9 +201,23 @@ class MultiCliTests(unittest.TestCase):
     def test_requery_after_prune_and_no_double_mark(self):
         self.assertEqual(self.invoke("-poi --backend pac", "a c &b"), 0)
         self.assertEqual(self.actions, [("explicit", ["c"]), ("deps", ["b"]),
-                                       ("pac cleanup", "yay"), ("pac install deps", ["b"])])
+                                       ("pac cleanup", "yay")])
         self.assertEqual(self.explicit, {"a", "c"})
         self.assertEqual(self.deps, {"b"})
+
+    def test_arch_refusal_continues_mixed_install(self):
+        self.pac_cleanup.side_effect = lambda pm, protected: False
+        self.assertEqual(self.invoke("-poi", "a d &c fp:org.a.B uv:ruff uv:black"), 0)
+        self.assertEqual(self.explicit, {"a", "d"})
+        self.assertEqual(self.deps, {"b", "c"})
+        self.assertEqual(set(self.apps), {"org.a.B"})
+        self.assertEqual(self.tools, {"ruff", "black"})
+        self.assertNotIn("Verified Arch orphan cleanup", self.errors.getvalue())
+
+    def test_arch_cleanup_error_stops_mixed(self):
+        self.pac_cleanup.side_effect = RuntimeError("cleanup failed")
+        self.assertEqual(self.invoke("-poi", "a b d fp:org.a.B uv:ruff uv:black"), 1)
+        self.assertEqual(self.actions, [])
 
     def test_install_present_optional_no_write(self):
         self.assertEqual(self.invoke("-i --backend pac", "a &b &c"), 0)

@@ -66,8 +66,8 @@ class IsolatedTest(unittest.TestCase):
             elif "-S" in args:
                 names = {arg for arg in args[args.index("-S") + 1:] if not arg.startswith("-")}
                 (deps if "--asdeps" in args else explicit).update(names)
-            elif args == ["yay", "-Yc"]:
-                deps.clear()
+            elif args[:4] == ["sudo", "pacman", "-R", "--noconfirm"]:
+                deps.difference_update(args[4:])
             return self.complete(args)
         self.run_command.side_effect = run
 
@@ -167,7 +167,7 @@ class BaselineTests(IsolatedTest):
         with patch("builtins.input", return_value="y"):
             self.assertEqual(self.invoke("-poi", self.list_file("a d\n")), 0)
         commands = [c.args[0] for c in self.run_command.call_args_list]
-        self.assertEqual([cmd for cmd in commands if "-D" in cmd or "-Yc" in cmd or "-S" in cmd], [["yay", "-D", "--asdeps", "b"], ["yay", "-Yc"], ["yay", "-S", "--needed", "--sysupgrade", "--refresh", "d"]])
+        self.assertEqual([cmd for cmd in commands if "-D" in cmd or "-R" in cmd or "-S" in cmd], [["yay", "-D", "--asdeps", "b"], ["sudo", "pacman", "-R", "--noconfirm", "b", "c"], ["yay", "-S", "--needed", "--sysupgrade", "--refresh", "d"]])
 
     def test_help(self):
         self.assertEqual(self.invoke(), 0)
@@ -196,8 +196,9 @@ class SafetyTests(IsolatedTest):
 
     def test_standalone_orphans_without_lists(self):
         self.simulate()
-        self.assertEqual(self.invoke("-o"), 0)
-        self.assertIn(["yay", "-Yc"], [c.args[0] for c in self.run_command.call_args_list])
+        with patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-o"), 0)
+        self.assertIn(["sudo", "pacman", "-R", "--noconfirm", "c"], [c.args[0] for c in self.run_command.call_args_list])
 
     def test_refused_prune_stops_orphans_and_install(self):
         self.simulate()
@@ -245,68 +246,154 @@ class SafetyTests(IsolatedTest):
         with patch("builtins.input", return_value="y"):
             self.assertEqual(self.invoke("-poi", self.list_file("a d\n")), 1)
         commands = [c.args[0] for c in self.run_command.call_args_list]
-        self.assertNotIn(["yay", "-Yc"], commands)
+        self.assertFalse(any("-R" in cmd for cmd in commands))
         self.assertFalse(any("-S" in cmd for cmd in commands))
 
-    def test_failed_helper_cleanup_stops_install(self):
-        for pm, cleanup in (("yay", ["yay", "-Yc"]), ("paru", ["paru", "-c"])):
-            with self.subTest(pm=pm):
-                self.run_command.reset_mock()
-                def run(args, **kw):
-                    if args == cleanup:
-                        if kw.get("check"):
-                            raise subprocess.CalledProcessError(2, args)
-                        return self.complete(args, 2)
-                    if args == ["pacman", "-Qdtq"]:
-                        return self.complete(args, stdout="c\n")
-                    if args == [pm, "-Qe"]:
-                        return self.complete(args, stdout="a 1\n")
-                    return self.complete(args)
-                self.run_command.side_effect = run
-                with patch("cli.get_package_manager", return_value=pm):
-                    self.assertEqual(self.invoke("-oi", self.list_file("a d\n")), 1)
-                self.assertFalse(any("-S" in c.args[0] for c in self.run_command.call_args_list))
+    def test_failed_cleanup_stops_install(self):
+        self.simulate()
+        original = self.run_command.side_effect
+        def run(args, **kw):
+            if "-R" in args:
+                raise subprocess.CalledProcessError(2, args)
+            return original(args, **kw)
+        self.run_command.side_effect = run
+        with patch("builtins.input", return_value="y"):
+            self.assertEqual(self.invoke("-oi", self.list_file("a d")), 1)
+        self.assertFalse(any("-S" in c.args[0] for c in self.run_command.call_args_list))
 
     def test_pacman_no_orphans(self):
         self.run_command.side_effect = lambda args, **kw: self.complete(args, 1)
-        pipac.remove_orphans("sudo pacman")
-        self.run_command.assert_called_once_with(["pacman", "-Qdtq"], capture_output=True, text=True)
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertTrue(pipac.remove_orphans("sudo pacman", set()))
+        self.assertFalse(any("-R" in c.args[0] for c in self.run_command.call_args_list))
 
     def test_pacman_orphan_query_error(self):
         self.run_command.side_effect = lambda args, **kw: self.complete(args, 1, stderr="database error")
         with self.assertRaises(RuntimeError):
-            pipac.remove_orphans("sudo pacman")
+            pipac.remove_orphans("sudo pacman", set())
 
-    def test_pacman_orphan_cancel(self):
-        self.run_command.side_effect = lambda args, **kw: self.complete(args, stdout="x\n")
-        with patch("builtins.input", return_value="n"):
-            with self.assertRaises(SystemExit) as exc:
-                pipac.remove_orphans("sudo pacman")
-        self.assertEqual(exc.exception.code, 1)
-        self.run_command.assert_called_once()
+    def test_protected_orphans_and_helpers(self):
+        for pm in ("yay", "paru", "sudo pacman"):
+            with self.subTest(pm=pm):
+                self.run_command.reset_mock()
+                explicit, deps = {"a"}, {"libxml2-legacy", "keep"}
+                def run(args, **kw):
+                    if args[1:] == ["-Qe"]:
+                        return self.complete(args, stdout="a 1\n")
+                    if args[1:] == ["-Qd"]:
+                        return self.complete(args, int(not deps), stdout="".join(n+" 1\n" for n in sorted(deps)))
+                    if args == ["pacman", "-Qdtq"]:
+                        return self.complete(args, int(not deps), stdout="".join(n+"\n" for n in sorted(deps)))
+                    self.assertEqual(args, ["sudo", "pacman", "-R", "--noconfirm", "libxml2-legacy"])
+                    self.assertTrue(kw["check"])
+                    deps.remove("libxml2-legacy")
+                    return self.complete(args)
+                self.run_command.side_effect = run
+                with patch("builtins.input", return_value="y") as consent:
+                    self.assertTrue(pipac.remove_orphans(pm, {"keep"}))
+                consent.assert_called_once()
+                self.assertEqual(deps, {"keep"})
 
-    def test_pacman_orphan_remove_error(self):
-        self.run_command.side_effect = [
-            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
-            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
-            subprocess.CalledProcessError(2, ["sudo", "pacman", "-Rns", "x"]),
-        ]
-        with patch("builtins.input", return_value="y"):
-            with self.assertRaises(subprocess.CalledProcessError):
-                pipac.remove_orphans("sudo pacman")
+    def test_only_protected_no_prompt(self):
+        self.simulate()
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertTrue(pipac.remove_orphans("yay", {"c"}))
+        self.assert_no_mutations()
 
-    def test_pacman_orphan_remove_success(self):
-        self.run_command.side_effect = [
-            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
-            self.complete(["pacman", "-Qdtq"], stdout="x\n"),
-            self.complete(["sudo", "pacman", "-Rns", "x"]),
-            self.complete(["pacman", "-Qe"], 1),
-            self.complete(["pacman", "-Qd"], 1),
-            self.complete(["pacman", "-Qdtq"], 1),
-        ]
-        with patch("builtins.input", return_value="y"):
-            pipac.remove_orphans("sudo pacman")
-        self.assertEqual(self.run_command.call_args_list[2], call(["sudo", "pacman", "-Rns", "x"], check=True))
+    def test_declared_optional_survives_standalone_o(self):
+        self.simulate()
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(self.invoke("-o", self.list_file("a &c")), 0)
+        self.assert_no_mutations()
+
+    def test_declared_regular_but_dependency_survives_o(self):
+        self.simulate()
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(self.invoke("-o", self.list_file("a c")), 0)
+        self.assert_no_mutations()
+
+    def test_iterative_orphans(self):
+        for answers, expected, remaining in ((["y", "y"], True, {"keep"}), (["y", "n"], False, {"parent", "keep"}), (["n"], False, {"leaf", "parent", "keep"})):
+            with self.subTest(answers=answers):
+                self.run_command.reset_mock()
+                deps = {"leaf", "parent", "keep"}
+                removed = []
+                def run(args, **kw):
+                    if args == ["yay", "-Qe"]:
+                        return self.complete(args, stdout="a 1\n")
+                    if args == ["yay", "-Qd"]:
+                        return self.complete(args, stdout="".join(n+" 1\n" for n in sorted(deps)))
+                    if args == ["pacman", "-Qdtq"]:
+                        names = {"keep"} | ({"leaf"} if "leaf" in deps else {"parent"} & deps)
+                        return self.complete(args, stdout="".join(n+"\n" for n in sorted(names)))
+                    self.assertEqual(args[:4], ["sudo", "pacman", "-R", "--noconfirm"])
+                    self.assertEqual(args[4:], ["leaf"] if not removed else ["parent"])
+                    removed.extend(args[4:])
+                    deps.difference_update(args[4:])
+                    return self.complete(args)
+                self.run_command.side_effect = run
+                with patch("builtins.input", side_effect=answers) as consent:
+                    self.assertIs(pipac.remove_orphans("yay", {"keep"}), expected)
+                self.assertEqual(consent.call_count, len(answers))
+                self.assertEqual(deps, remaining)
+
+    def test_cleanup_rejects_unexpected_postcondition(self):
+        for change in ("none", "extra removal", "addition", "reason change"):
+            with self.subTest(change=change):
+                explicit, deps = {"a"}, {"x", "keep"}
+                def run(args, **kw):
+                    if args == ["yay", "-Qe"]:
+                        return self.complete(args, int(not explicit), stdout="".join(n+" 1\n" for n in sorted(explicit)))
+                    if args == ["yay", "-Qd"]:
+                        return self.complete(args, int(not deps), stdout="".join(n+" 1\n" for n in sorted(deps)))
+                    if args == ["pacman", "-Qdtq"]:
+                        return self.complete(args, stdout="x\n")
+                    self.assertEqual(args, ["sudo", "pacman", "-R", "--noconfirm", "x"])
+                    if change != "none":
+                        deps.remove("x")
+                    if change == "extra removal":
+                        deps.remove("keep")
+                    if change == "addition":
+                        deps.add("new")
+                    if change == "reason change":
+                        deps.remove("keep")
+                        explicit.add("keep")
+                    return self.complete(args)
+                self.run_command.side_effect = run
+                with patch("builtins.input", return_value="y"), self.assertRaises(RuntimeError):
+                    pipac.remove_orphans("yay", {"keep"})
+
+    def test_cleanup_rejects_drift_after_consent(self):
+        for change in ("orphan", "inventory"):
+            with self.subTest(change=change):
+                self.simulate()
+                original = self.run_command.side_effect
+                def consent(*args):
+                    def run(cmd, **kw):
+                        if change == "orphan" and cmd == ["pacman", "-Qdtq"]:
+                            return self.complete(cmd, 1)
+                        if change == "inventory" and cmd == ["yay", "-Qe"]:
+                            return self.complete(cmd, stdout="a 1\nb 1\nnew 1\n")
+                        return original(cmd, **kw)
+                    self.run_command.side_effect = run
+                    return "y"
+                with patch("builtins.input", side_effect=consent), self.assertRaises(RuntimeError):
+                    pipac.remove_orphans("yay", set())
+                self.assert_no_mutations()
+
+    def test_cleanup_rejects_inconsistent_orphan_inventory(self):
+        self.simulate()
+        original = self.run_command.side_effect
+        self.run_command.side_effect = lambda cmd, **kw: self.complete(cmd, stdout="a\n") if cmd == ["pacman", "-Qdtq"] else original(cmd, **kw)
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")), self.assertRaises(RuntimeError):
+            pipac.remove_orphans("yay", set())
+        self.assert_no_mutations()
+
+    def test_cleanup_eof_is_error(self):
+        self.simulate()
+        with patch("builtins.input", side_effect=EOFError):
+            self.assertEqual(self.invoke("-o"), 1)
+        self.assert_no_mutations()
 
     def test_install_failure_stops_optional_install(self):
         self.simulate()
