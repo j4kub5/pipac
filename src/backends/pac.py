@@ -84,30 +84,30 @@ def confirm_operation(cmd: list[str]) -> None:
         raise RuntimeError("Operation cancelled.")
 
 
-def remove_orphans(pm: str) -> None:
-    orphans = orphan_names()
-    if not orphans:
-        print("No orphans found.")
-        return
-    if pm in ("yay", "paru"):
-        subprocess.run(["yay", "-Yc"] if pm == "yay" else ["paru", "-c"], check=True)
-        explicit, deps = get_installed_packages(pm)
-        if orphans & (explicit | deps) or orphan_names():
-            raise RuntimeError("Could not verify Arch orphan cleanup; stopped")
-        return
-
-    while orphans:
-        print(f"Found {len(orphans)} orphaned packages: {', '.join(sorted(orphans))}")
-        if input("Remove? (y/N): ").strip().lower() not in ("y", "yes"):
-            raise SystemExit(1)
-        if orphan_names() != orphans:
-            raise RuntimeError("Arch orphan targets changed; stopped")
-        subprocess.run(pm.split() + ["-Rns", *sorted(orphans)], check=True)
-        explicit, deps = get_installed_packages(pm)
-        if orphans & (explicit | deps):
-            raise RuntimeError("Could not verify Arch orphan removal; stopped")
-        print(f"Verified removal of {len(orphans)} orphaned packages.")
+def remove_orphans(pm: str, protected: set[str]) -> bool:
+    """Remove only undeclared native orphans, one consented batch at a time."""
+    state = get_installed_packages(pm)
+    while True:
         orphans = orphan_names()
+        explicit, deps = state
+        if not orphans <= deps:
+            raise RuntimeError("Inconsistent Arch orphan inventory; stopped")
+        targets = orphans - protected
+        if not targets:
+            return True
+
+        print(f"Found {len(targets)} undeclared orphaned packages: {', '.join(sorted(targets))}")
+        if input("Remove? (y/N): ").strip().lower() not in ("y", "yes"):
+            return False
+        if get_installed_packages(pm) != state or orphan_names() != orphans:
+            raise RuntimeError("Arch orphan targets changed; stopped")
+
+        subprocess.run(["sudo", "pacman", "-R", "--noconfirm", *sorted(targets)], check=True)
+        expected = explicit, deps - targets
+        state = get_installed_packages(pm)
+        if state != expected:
+            raise RuntimeError("Could not verify exact Arch orphan removal; stopped")
+        print(f"Verified removal of {len(targets)} orphaned packages.")
 
 
 def mark_install_reason(pm: str, packages: set[str], *, explicit: bool,

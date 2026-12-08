@@ -262,11 +262,14 @@ def _execute(args: argparse.Namespace) -> int:
         if "pac" in active:
             if get_installed_packages(pm) != pac_state:
                 raise RuntimeError("Arch inventory changed before orphan cleanup; stopped")
-            remove_orphans(pm)
+            protected = desired["pac"] | desired_deps
+            completed = remove_orphans(pm, protected)
             after = get_installed_packages(pm)
-            if not (desired["pac"] & pac_state[0]) <= after[0]:
+            if any((before & protected) != (current & protected)
+                   for before, current in zip(pac_state, after)):
                 raise RuntimeError("Declared Arch packages changed during orphan cleanup")
-            print("Verified Arch orphan cleanup.", file=sys.stderr)
+            print("Verified Arch orphan cleanup." if completed else
+                  "Arch orphan cleanup skipped by user.", file=sys.stderr)
         if "fp" in active:
             if fp.inventory(scope) != apps:
                 raise RuntimeError("Flatpak inventory changed; stopped before removal")
