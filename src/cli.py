@@ -56,7 +56,7 @@ def create_parser() -> argparse.ArgumentParser:
         help="prune Arch install reasons; report undeclared Flatpak apps and UV tools (-po removes them)",
     )
 
-    parser.add_argument("-o", "--orphans", action="store_true", help="remove Arch orphans and unused Flatpak runtimes when declared; no UV cleanup")
+    parser.add_argument("-o", "--orphans", action="store_true", help="remove undeclared Arch orphans (protect declared dependencies) and unused Flatpak runtimes when declared; no UV cleanup")
 
     parser.add_argument(
         "-i",
