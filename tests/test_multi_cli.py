@@ -41,7 +41,7 @@ class MultiCliTests(unittest.TestCase):
         self.resolve = stack.enter_context(patch.object(fp, "resolve_missing", side_effect=self.resolve_refs))
         self.runtime_refs = stack.enter_context(patch.object(fp, "runtime_refs", return_value=set()))
         self.fp_uninstall = stack.enter_context(patch.object(fp, "uninstall", side_effect=self.uninstall_apps))
-        self.fp_cleanup = stack.enter_context(patch.object(fp, "remove_unused", side_effect=lambda scope: self.actions.append(("fp cleanup", scope))))
+        self.fp_cleanup = stack.enter_context(patch.object(fp, "remove_unused", side_effect=self.cleanup_fp))
         self.fp_install = stack.enter_context(patch.object(fp, "install", side_effect=self.install_apps))
         self.uv_inventory = stack.enter_context(patch.object(uv, "inventory", side_effect=lambda: self.tools.copy()))
         self.uv_uninstall = stack.enter_context(patch.object(uv, "uninstall", side_effect=self.uninstall_tool))
@@ -84,6 +84,10 @@ class MultiCliTests(unittest.TestCase):
         self.actions.append(("fp remove", sorted(refs)))
         self.apps = {n: values - refs for n, values in self.apps.items() if values - refs}
         return self.app_inventory(scope)
+
+    def cleanup_fp(self, scope):
+        self.actions.append(("fp cleanup", scope))
+        return True
 
     def install_apps(self, scope, remote, refs):
         self.actions.append(("fp install", sorted(refs)))
@@ -272,11 +276,50 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.invoke("-po --backend uv", "uv:ruff"), 1)
         self.uv_uninstall.assert_not_called()
 
-    def test_unused_refusal_stops_all(self):
-        self.fp_cleanup.side_effect = RuntimeError("cancelled")
-        self.assertEqual(self.invoke("-poi", "a b fp:org.a.B fp:org.a.C uv:ruff uv:black"), 1)
-        self.uv_uninstall.assert_not_called()
-        self.uv_install.assert_not_called()
+    def test_unused_refusal_continues(self):
+        self.fp_cleanup.side_effect = lambda scope: False
+        self.assertEqual(self.invoke("-poi", "a b fp:org.a.B fp:org.a.C uv:ruff uv:black"), 0)
+        self.assertEqual(self.tools, {"ruff", "black"})
+        self.assertIn(("uv remove", "httpie"), self.actions)
+        self.assertIn(("uv install", "black"), self.actions)
+        self.assertNotIn("Verified Flatpak unused cleanup", self.errors.getvalue())
+
+    def test_decline_fp_apps_still_offers_runtime_cleanup_and_uv(self):
+        self.confirm.side_effect = ["n", "y"]
+        self.assertEqual(self.invoke("-po --backend fp,uv", "fp:org.a.B uv:ruff"), 0)
+        self.assertEqual(set(self.apps), {"org.a.B", "org.a.C"})
+        self.assertEqual(self.tools, {"ruff"})
+        self.assertEqual(self.actions, [("fp cleanup", "system"), ("uv remove", "httpie")])
+        self.assertNotIn("Verified Flatpak app removal", self.errors.getvalue())
+
+    def test_decline_uv_removal_continues_install(self):
+        self.confirm.return_value = "n"
+        self.assertEqual(self.invoke("-poi --backend uv", "uv:ruff uv:black"), 0)
+        self.assertEqual(self.tools, {"ruff", "httpie", "black"})
+        self.assertEqual(self.actions, [("uv install", "black")])
+
+    def test_all_removal_refusals_exit_zero(self):
+        self.pac_cleanup.side_effect = lambda pm, protected: False
+        self.fp_cleanup.side_effect = lambda scope: False
+        self.confirm.return_value = "n"
+        self.assertEqual(self.invoke("-po", "a b fp:org.a.B uv:ruff"), 0)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.deps, {"c"})
+        self.assertEqual(set(self.apps), {"org.a.B", "org.a.C"})
+        self.assertEqual(self.tools, {"ruff", "httpie"})
+        self.assertNotIn("Verified", self.errors.getvalue())
+
+    def test_mixed_decline_then_failure_returns_one(self):
+        self.confirm.side_effect = ["n", "y"]
+        self.uv_uninstall.side_effect = RuntimeError("uninstall failed")
+        self.assertEqual(self.invoke("-poi --backend fp,uv", "fp:org.a.B uv:ruff uv:black"), 1)
+        self.assertEqual(self.actions, [("fp cleanup", "system")])
+        self.assertIn("uninstall failed", self.errors.getvalue())
+
+    def test_removal_confirmation_eof_stops(self):
+        self.confirm.side_effect = EOFError
+        self.assertEqual(self.invoke("-poi --backend fp,uv", "fp:org.a.B uv:ruff uv:black"), 1)
+        self.assertEqual(self.actions, [])
 
     def test_init_filtered(self):
         with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True):

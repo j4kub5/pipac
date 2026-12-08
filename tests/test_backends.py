@@ -62,7 +62,7 @@ class FlatpakTests(unittest.TestCase):
             self.run.side_effect = lambda *a, **k: complete()
             self.assertEqual(self.fp.uninstall("user", {ref}), {})
         cmd = self.run.call_args.args[0]
-        self.assertEqual(cmd, ["flatpak", "uninstall", "--user", "--app", ref])
+        self.assertEqual(cmd, ["flatpak", "uninstall", "--user", "--app", "--assumeyes", ref])
         self.assertNotIn("--delete-data", cmd)
 
     def test_install_returns_verified_inventory(self):
@@ -88,9 +88,32 @@ class FlatpakTests(unittest.TestCase):
                 self.fp.install("system", "flathub", {ref})
 
     def test_unused_refusal(self):
-        with patch("builtins.input", return_value="n"), self.assertRaises(RuntimeError):
-            self.fp.remove_unused("system")
-        self.run.assert_not_called()
+        self.run.side_effect = lambda *a, **k: complete()
+        with patch("builtins.input", return_value="n"):
+            self.assertIs(self.fp.remove_unused("system"), False)
+        self.assertFalse(any(c.args[0][1] == "uninstall" for c in self.run.call_args_list))
+
+    def test_unused_inventory_drift_during_consent(self):
+        for changed in ("apps", "runtimes"):
+            with self.subTest(changed=changed):
+                self.run.reset_mock()
+                self.run.side_effect = lambda *a, **k: complete()
+                drifted = False
+                def run(args, **kw):
+                    if args[1] == "uninstall":
+                        self.fail("cleanup after inventory drift")
+                    if drifted and ((changed == "apps" and "--app" in args) or
+                                    (changed == "runtimes" and "--runtime" in args)):
+                        return complete("org.a.B/x86_64/stable\n")
+                    return complete()
+                self.run.side_effect = run
+                def consent(*args):
+                    nonlocal drifted
+                    drifted = True
+                    return "y"
+                with patch("builtins.input", side_effect=consent), self.assertRaises(RuntimeError):
+                    self.fp.remove_unused("system")
+                self.assertFalse(any(c.args[0][1] == "uninstall" for c in self.run.call_args_list))
 
     def test_unused_scope(self):
         with patch("builtins.input", return_value="yes"):
@@ -101,7 +124,7 @@ class FlatpakTests(unittest.TestCase):
                     return complete()
                 raise AssertionError(args)
             self.run.side_effect = run
-            self.fp.remove_unused("user")
+            self.assertIs(self.fp.remove_unused("user"), True)
         commands = [c.args[0] for c in self.run.call_args_list]
         self.assertIn(["flatpak", "uninstall", "--user", "--unused", "--assumeyes"], commands)
         self.assertTrue(all("--system" not in cmd for cmd in commands))
@@ -127,7 +150,7 @@ class FlatpakTests(unittest.TestCase):
             return complete("org.a.B/x86_64/stable\n")
         self.run.side_effect = run
         with patch("builtins.input", return_value="yes") as consent:
-            self.fp.remove_unused("system")
+            self.assertIs(self.fp.remove_unused("system"), True)
         consent.assert_called_once()
         self.assertEqual(runtimes, {required})
         self.assertEqual(len(mutations), 3)
