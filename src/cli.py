@@ -240,7 +240,9 @@ def _execute(args: argparse.Namespace) -> int:
     if args.orphans and "pac" in active:
         orphan_names()  # Validate access to the native orphan inventory.
     if args.orphans and "fp" in active:
-        fp.runtime_refs(scope)  # Validate runtime inventory before any mutation.
+        runtimes = fp.runtime_refs(scope)  # Validate runtime inventory before any mutation.
+        if not fp.unused_refs(scope) <= runtimes:
+            raise RuntimeError("Unused Flatpak refs do not match runtime inventory; stopped")
     if args.install and "fp" in active:
         missing = desired["fp"] - apps.keys()
         if missing:
