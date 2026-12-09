@@ -60,3 +60,10 @@
 
 ## Coverage self-review
 D-01/02/05/08: P-01. D-03 superseded by D-05: P-01. D-04/06/07/09: P-01, P-02. Compatibility, docs and final verification: P-03. No implementation authorized by this plan alone.
+
+## Follow-up — Flatpak unused detection (approved 2026-12-09)
+
+- [x] RED: introduce tests for scoped API, missing bindings, query failures, malformed candidates, empty no-prompt, candidate drift, native removal, unexpected mutations, partial progress and renewed consent, plus CLI preflight/isolation. Commit 8fa9b6b, CI 48236414202: 144 tests, 7 expected failures and 10 errors on Python 3.14 (missing API and changed behavior).
+- [x] GREEN: `fp.unused_refs(scope: str) -> set[str]` lazy binding, complete inventory subset check, consented native cleanup loop, preflight API query. Commit 4d92505, CI 48236526066: 144/144 tests on Python 3.10 and 3.14, hash seeds 1 and 42 (576 executions).
+- [x] Update README, packaging template and design/execution record.
+- [ ] Native integration: rebuild zipapp on Arch, validate selected user/system scope where configured, compare native candidate listing, decline a nonempty batch and verify exit 0, approve a disposable batch and verify exact removal, repeat when empty and verify no prompt. The user's direct API probe passed; new integrated implementation has not yet been run on their host. No merge/release.
