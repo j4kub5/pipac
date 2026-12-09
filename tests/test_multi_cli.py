@@ -40,6 +40,7 @@ class MultiCliTests(unittest.TestCase):
         self.fp_inventory = stack.enter_context(patch.object(fp, "inventory", side_effect=self.app_inventory))
         self.resolve = stack.enter_context(patch.object(fp, "resolve_missing", side_effect=self.resolve_refs))
         self.runtime_refs = stack.enter_context(patch.object(fp, "runtime_refs", return_value=set()))
+        self.unused_refs = stack.enter_context(patch.object(fp, "unused_refs", create=True, return_value=set()))
         self.fp_uninstall = stack.enter_context(patch.object(fp, "uninstall", side_effect=self.uninstall_apps))
         self.fp_cleanup = stack.enter_context(patch.object(fp, "remove_unused", side_effect=self.cleanup_fp))
         self.fp_install = stack.enter_context(patch.object(fp, "install", side_effect=self.install_apps))
@@ -143,6 +144,19 @@ class MultiCliTests(unittest.TestCase):
         self.assertEqual(self.invoke("-po", "a fp:org.a.B"), 1)
         self.assertEqual(self.actions, [])
         self.assertIn("runtime query failed", self.errors.getvalue())
+
+    def test_flatpak_unused_preflight_failure_stops_arch_mutations(self):
+        self.unused_refs.side_effect = RuntimeError("libflatpak unavailable")
+        self.assertEqual(self.invoke("-poi", "a d fp:org.a.B"), 1)
+        self.assertEqual([x for x in self.actions if x[0] != "resolve"], [])
+        self.assertIn("libflatpak unavailable", self.errors.getvalue())
+
+    def test_unused_api_not_needed_without_flatpak_cleanup(self):
+        self.unused_refs.side_effect = RuntimeError("libflatpak unavailable")
+        self.assertEqual(self.invoke("-po --backend pac", "a b"), 0)
+        self.unused_refs.assert_not_called()
+        self.assertEqual(self.invoke("-i --backend fp", "fp:org.a.B"), 0)
+        self.unused_refs.assert_not_called()
 
     def test_arch_final_check_keeps_previously_present_optional(self):
         def install(pm, names, as_deps=False):

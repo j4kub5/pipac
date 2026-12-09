@@ -1,6 +1,10 @@
 import subprocess
+import sys
+import io
+from contextlib import redirect_stderr
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 
 
@@ -87,120 +91,185 @@ class FlatpakTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.fp.install("system", "flathub", {ref})
 
+    def fake_flatpak(self, candidates):
+        installation = Mock()
+        installation.list_unused_refs.side_effect = lambda *a: [
+            SimpleNamespace(format_ref=lambda value=value: value)
+            for value in sorted(candidates)]
+        api = Mock()
+        api.Installation.new_system.return_value = installation
+        api.Installation.new_user.return_value = installation
+        gi = Mock()
+        self.enter_modules = patch.dict(sys.modules, {
+            "gi": gi, "gi.repository": SimpleNamespace(
+                Flatpak=api, GLib=SimpleNamespace(Error=ValueError))})
+        self.enter_modules.start()
+        self.addCleanup(self.enter_modules.stop)
+        return gi, api, installation
+
+    def cleanup_state(self, runtimes, candidates, remove=None):
+        apps = {"app/org.a.B/x86_64/stable"}
+        commands = []
+        self.fake_flatpak(candidates)
+        def run(args, **kw):
+            if args[1] == "uninstall":
+                commands.append(args)
+                if remove:
+                    return remove(apps, runtimes, candidates)
+                runtimes.difference_update(candidates)
+                candidates.clear()
+                return complete("Uninstall complete.\n")
+            if "--runtime" in args:
+                self.assertIn("--all", args)
+                self.assertIn("--columns=ref:full", args)
+                return complete("\n".join(sorted(runtimes)))
+            return complete("\n".join(sorted(apps)))
+        self.run.side_effect = run
+        return apps, commands
+
+    def test_unused_api_uses_selected_scope(self):
+        ref = "runtime/org.a.Sdk/x86_64/stable"
+        gi, api, installation = self.fake_flatpak({ref})
+        for scope in ("user", "system"):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.fp.unused_refs(scope), {ref})
+        gi.require_version.assert_called_with("Flatpak", "1.0")
+        api.Installation.new_user.assert_called_once_with(None)
+        api.Installation.new_system.assert_called_once_with(None)
+        installation.list_unused_refs.assert_called_with(None, None)
+        self.run.assert_not_called()
+
+    def test_missing_gi_is_clear_error(self):
+        with patch.dict(sys.modules, {"gi": None}), self.assertRaisesRegex(RuntimeError, "PyGObject"):
+            self.fp.unused_refs("system")
+
+    def test_unused_api_failure_is_error(self):
+        _, _, installation = self.fake_flatpak(set())
+        installation.list_unused_refs.side_effect = ValueError("metadata broken")
+        with self.assertRaisesRegex(RuntimeError, "metadata broken"):
+            self.fp.unused_refs("system")
+
+    def test_unused_api_rejects_non_runtime_ref(self):
+        self.fake_flatpak({"app/org.a.B/x86_64/stable"})
+        with self.assertRaises(RuntimeError):
+            self.fp.unused_refs("system")
+
+    def test_no_unused_no_prompt_or_uninstall(self):
+        _, commands = self.cleanup_state({"runtime/org.a.Platform/x86_64/stable"}, set())
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertIs(self.fp.remove_unused("system"), True)
+        self.assertEqual(commands, [])
+
     def test_unused_refusal(self):
-        self.run.side_effect = lambda *a, **k: complete()
-        with patch("builtins.input", return_value="n"):
+        ref = "runtime/org.a.Sdk/x86_64/stable"
+        runtimes = {ref}
+        _, commands = self.cleanup_state(runtimes, {ref})
+        out = io.StringIO()
+        with redirect_stderr(out), patch("builtins.input", return_value="n"):
             self.assertIs(self.fp.remove_unused("system"), False)
-        self.assertFalse(any(c.args[0][1] == "uninstall" for c in self.run.call_args_list))
+        self.assertIn(ref, out.getvalue())
+        self.assertEqual(commands, [])
+        self.assertEqual(runtimes, {ref})
 
     def test_unused_inventory_drift_during_consent(self):
-        for changed in ("apps", "runtimes"):
+        for changed in ("apps", "runtimes", "candidates"):
             with self.subTest(changed=changed):
-                self.run.reset_mock()
-                self.run.side_effect = lambda *a, **k: complete()
-                drifted = False
-                def run(args, **kw):
-                    if args[1] == "uninstall":
-                        self.fail("cleanup after inventory drift")
-                    if drifted and ((changed == "apps" and "--app" in args) or
-                                    (changed == "runtimes" and "--runtime" in args)):
-                        return complete("org.a.B/x86_64/stable\n")
-                    return complete()
-                self.run.side_effect = run
+                ref = "runtime/org.a.Sdk/x86_64/stable"
+                runtimes, candidates = {ref}, {ref}
+                apps, commands = self.cleanup_state(runtimes, candidates)
                 def consent(*args):
-                    nonlocal drifted
-                    drifted = True
+                    if changed == "apps":
+                        apps.add("app/org.a.C/x86_64/stable")
+                    elif changed == "runtimes":
+                        runtimes.add("runtime/org.a.Platform/x86_64/stable")
+                    else:
+                        candidates.clear()
                     return "y"
                 with patch("builtins.input", side_effect=consent), self.assertRaises(RuntimeError):
                     self.fp.remove_unused("system")
-                self.assertFalse(any(c.args[0][1] == "uninstall" for c in self.run.call_args_list))
+                self.assertEqual(commands, [])
 
-    def test_unused_scope(self):
-        with patch("builtins.input", return_value="yes"):
-            def run(args, **kw):
-                if args[:2] == ["flatpak", "uninstall"]:
-                    return complete("Nothing unused to uninstall\n")
-                if args[:2] == ["flatpak", "list"]:
-                    return complete()
-                raise AssertionError(args)
-            self.run.side_effect = run
-            self.assertIs(self.fp.remove_unused("user"), True)
-        commands = [c.args[0] for c in self.run.call_args_list]
-        self.assertIn(["flatpak", "uninstall", "--user", "--unused", "--assumeyes"], commands)
-        self.assertTrue(all("--system" not in cmd for cmd in commands))
-
-    def test_cleanup_rechecks_until_native_noop_with_retained_runtimes(self):
-        required = "org.a.Platform/x86_64/stable"
-        unused = "org.a.Sdk/x86_64/stable"
-        extension = "org.a.Sdk.Locale/x86_64/stable"
+    def test_unused_scope_and_exact_candidates(self):
+        required = "runtime/org.a.Platform/x86_64/stable"
+        unused = "runtime/org.a.Sdk/x86_64/stable"
+        extension = "runtime/org.a.Sdk.Locale/x86_64/stable"
         runtimes = {required, unused, extension}
-        mutations = []
-        def run(args, **kw):
-            if args[:2] == ["flatpak", "uninstall"]:
-                mutations.append(args)
-                if len(mutations) == 1:
-                    runtimes.remove(unused)
-                elif len(mutations) == 2:
-                    runtimes.remove(extension)
-                else:
-                    return complete("Nothing unused to uninstall\n")
-                return complete("Uninstall complete.\n")
-            if "--runtime" in args:
-                return complete("\n".join(sorted(runtimes)))
-            return complete("org.a.B/x86_64/stable\n")
-        self.run.side_effect = run
-        with patch("builtins.input", return_value="yes") as consent:
-            self.assertIs(self.fp.remove_unused("system"), True)
-        consent.assert_called_once()
+        _, commands = self.cleanup_state(runtimes, {unused, extension})
+        out = io.StringIO()
+        with redirect_stderr(out), patch("builtins.input", return_value="yes") as consent:
+            self.assertIs(self.fp.remove_unused("user"), True)
+        self.assertEqual(commands, [["flatpak", "uninstall", "--user", "--unused", "--assumeyes"]])
         self.assertEqual(runtimes, {required})
-        self.assertEqual(len(mutations), 3)
-        self.assertTrue(all(cmd == ["flatpak", "uninstall", "--system", "--unused", "--assumeyes"]
-                            for cmd in mutations))
+        self.assertIn(unused, out.getvalue())
+        self.assertIn(extension, out.getvalue())
+        self.assertNotIn(required, out.getvalue())
+        consent.assert_called_once()
 
-    def test_runtime_inventory_includes_extensions_and_full_refs(self):
-        def run(args, **kw):
-            if args[:2] == ["flatpak", "uninstall"]:
-                return complete("Nothing unused to uninstall\n")
-            if "--runtime" in args:
-                if "--all" not in args or "--columns=ref:full" not in args:
-                    return complete(stderr="incomplete inventory options", code=1)
-                return complete("org.a.Platform.Locale/x86_64/stable\n")
-            return complete("org.a.B/x86_64/stable\n")
-        self.run.side_effect = run
-        with patch("builtins.input", return_value="yes"):
-            self.fp.remove_unused("user")
-
-    def test_cleanup_rejects_noop_with_changed_runtimes(self):
-        runtimes = {"org.a.Platform/x86_64/stable"}
-        def run(args, **kw):
-            if args[:2] == ["flatpak", "uninstall"]:
-                runtimes.clear()
-                return complete("Nothing unused to uninstall\n")
-            if "--runtime" in args:
-                return complete("\n".join(runtimes))
-            return complete()
-        self.run.side_effect = run
-        with patch("builtins.input", return_value="yes"), self.assertRaises(RuntimeError):
-            self.fp.remove_unused("system")
-
-    def test_cleanup_does_not_retry_after_native_error(self):
-        self.run.side_effect = lambda *a, **k: (
-            complete(stderr="denied", code=1) if a[0][1] == "uninstall" else complete())
-        with patch("builtins.input", return_value="yes"), self.assertRaises(RuntimeError):
-            self.fp.remove_unused("system")
-        self.assertEqual(sum(c.args[0][1] == "uninstall" for c in self.run.call_args_list), 1)
-
-    def test_uncertain_cleanup_stops(self):
-        with patch("builtins.input", return_value="yes"):
-            def run(args, **kw):
-                if args[:2] == ["flatpak", "uninstall"]:
+    def test_new_candidates_require_separate_consent(self):
+        first = "runtime/org.a.Sdk/x86_64/stable"
+        second = "runtime/org.a.Sdk.Locale/x86_64/stable"
+        for answer in ("y", "n"):
+            with self.subTest(answer=answer):
+                runtimes = {first, second}
+                def remove(apps, runtimes, candidates):
+                    runtimes.difference_update(candidates)
+                    candidates.clear()
+                    if second in runtimes:
+                        candidates.add(second)
                     return complete("Uninstall complete.\n")
-                if "--runtime" in args:
-                    return complete("org.a.Platform/x86_64/stable\n")
-                return complete()
-            self.run.side_effect = run
-            with self.assertRaisesRegex(RuntimeError, "verify"):
-                self.fp.remove_unused("system")
+                _, commands = self.cleanup_state(runtimes, {first}, remove)
+                with patch("builtins.input", side_effect=["y", answer]) as consent:
+                    self.assertIs(self.fp.remove_unused("system"), answer == "y")
+                self.assertEqual(consent.call_count, 2)
+                self.assertEqual(len(commands), 2 if answer == "y" else 1)
+                self.assertEqual(runtimes, set() if answer == "y" else {second})
+
+    def test_cleanup_rejects_inconsistent_candidate_inventory(self):
+        _, commands = self.cleanup_state(set(), {"runtime/org.a.Sdk/x86_64/stable"})
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")), self.assertRaises(RuntimeError):
+            self.fp.remove_unused("system")
+        self.assertEqual(commands, [])
+
+    def test_cleanup_rejects_unexpected_changes(self):
+        for change in ("extra removal", "addition", "app removal", "noop", "contradictory noop", "native error"):
+            with self.subTest(change=change):
+                ref = "runtime/org.a.Sdk/x86_64/stable"
+                required = "runtime/org.a.Platform/x86_64/stable"
+                runtimes = {ref, required}
+                def remove(apps, runtimes, candidates):
+                    if change == "native error":
+                        return complete(stderr="denied", code=1)
+                    if change == "noop":
+                        return complete("Nothing unused to uninstall\n")
+                    runtimes.remove(ref)
+                    candidates.clear()
+                    if change == "extra removal":
+                        runtimes.remove(required)
+                    if change == "addition":
+                        runtimes.add("runtime/org.a.New/x86_64/stable")
+                    if change == "app removal":
+                        apps.clear()
+                    return complete("Nothing unused to uninstall\n" if change == "contradictory noop" else "Uninstall complete.\n")
+                _, commands = self.cleanup_state(runtimes, {ref}, remove)
+                with patch("builtins.input", return_value="yes"), self.assertRaises(RuntimeError):
+                    self.fp.remove_unused("system")
+                self.assertEqual(len(commands), 1)
+
+    def test_partial_cleanup_rechecks_and_requires_consent(self):
+        first = "runtime/org.a.Sdk/x86_64/stable"
+        second = "runtime/org.a.Sdk.Locale/x86_64/stable"
+        runtimes = {first, second}
+        def remove(apps, runtimes, candidates):
+            ref = sorted(candidates)[0]
+            runtimes.remove(ref)
+            candidates.remove(ref)
+            return complete("Uninstall complete.\n")
+        _, commands = self.cleanup_state(runtimes, {first, second}, remove)
+        with patch("builtins.input", side_effect=["y", "y"]) as consent:
+            self.assertTrue(self.fp.remove_unused("system"))
+        self.assertEqual(consent.call_count, 2)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(runtimes, set())
 
 
 class UVTests(unittest.TestCase):
