@@ -67,3 +67,10 @@ D-01/02/05/08: P-01. D-03 superseded by D-05: P-01. D-04/06/07/09: P-01, P-02. C
 - [x] GREEN: `fp.unused_refs(scope: str) -> set[str]` lazy binding, complete inventory subset check, consented native cleanup loop, preflight API query. Commit 4d92505, CI 48236526066: 144/144 tests on Python 3.10 and 3.14, hash seeds 1 and 42 (576 executions).
 - [x] Update README, packaging template and design/execution record.
 - [ ] Native integration: rebuild zipapp on Arch, validate selected user/system scope where configured, compare native candidate listing, decline a nonempty batch and verify exit 0, approve a disposable batch and verify exact removal, repeat when empty and verify no prompt. The user's direct API probe passed; new integrated implementation has not yet been run on their host. No merge/release.
+
+## Follow-up — native Flatpak simplification (approved 2026-12-09; supersedes preceding follow-up)
+
+- [x] RED: replace obsolete API and candidate consent tests with native scoped invocation, no Python prompt/bindings, related runtime removal, nonzero status, inventory changes and failed post-query tests; CLI regression for stopping on native refusal/failure. Commit 34aacfd, CI 48240425429: 136 tests, 10 expected failures and 5 errors on both Python versions.
+- [x] GREEN: one interactive subprocess with check=True; retain read-only preflight and postchecks, remove unused_refs and bool result for runtime cleanup. Commit c6d4179, CI 48240510802.
+- [x] Documentation and PKGBUILD template restore standard-library-only rule and document explicit runtime-cleanup exception to D-09. Earlier follow-up and acceptance criteria are historical, not current requirements.
+- [ ] Native integration: rebuild and run `./pipac -o --backend fp`; check no-op, native refusal (exit 1), native consent including related refs, unchanged apps. Test only disposable/approved removals. No merge or release.
