@@ -240,9 +240,7 @@ def _execute(args: argparse.Namespace) -> int:
     if args.orphans and "pac" in active:
         orphan_names()  # Validate access to the native orphan inventory.
     if args.orphans and "fp" in active:
-        runtimes = fp.runtime_refs(scope)  # Validate runtime inventory before any mutation.
-        if not fp.unused_refs(scope) <= runtimes:
-            raise RuntimeError("Unused Flatpak refs do not match runtime inventory; stopped")
+        fp.runtime_refs(scope)  # Validate runtime inventory before any mutation.
     if args.install and "fp" in active:
         missing = desired["fp"] - apps.keys()
         if missing:
@@ -284,9 +282,8 @@ def _execute(args: argparse.Namespace) -> int:
                     print("Verified Flatpak app removal.", file=sys.stderr)
                 else:
                     print("Flatpak app removal skipped by user.", file=sys.stderr)
-            completed = fp.remove_unused(scope)
-            print("Verified Flatpak unused cleanup." if completed else
-                  "Flatpak unused cleanup skipped by user.", file=sys.stderr)
+            fp.remove_unused(scope)
+            print("Verified Flatpak unused cleanup.", file=sys.stderr)
         if "uv" in active and uv_targets:
             if uv.inventory() != tools:
                 raise RuntimeError("UV inventory changed; stopped before removal")

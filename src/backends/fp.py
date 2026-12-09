@@ -2,7 +2,6 @@
 import os
 import re
 import subprocess
-import sys
 
 from lists import FP_NAME
 
@@ -37,33 +36,6 @@ def inventory(scope: str) -> dict[str, set[str]]:
 
 def runtime_refs(scope: str) -> set[str]:
     return _flatten(_refs(_query(["list", "--runtime", "--all", f"--{scope}", "--columns=ref:full"]), "runtime"))
-
-
-def unused_refs(scope: str) -> set[str]:
-    """Read native unused runtime refs without starting a transaction."""
-    if scope not in ("system", "user"):
-        raise ValueError(f"Invalid Flatpak scope: {scope}")
-    try:
-        import gi
-        gi.require_version("Flatpak", "1.0")
-        from gi.repository import Flatpak, GLib
-    except (ImportError, ValueError, OSError) as exc:
-        raise RuntimeError("Flatpak unused cleanup requires PyGObject (python-gobject) "
-                           "and the Flatpak 1.0 typelib") from exc
-    try:
-        create = (Flatpak.Installation.new_system if scope == "system"
-                  else Flatpak.Installation.new_user)
-        installation = create(None)
-        refs = set()
-        for ref in installation.list_unused_refs(None, None):
-            value = ref.format_ref()
-            if (not isinstance(value, str) or not value.startswith("runtime/")
-                    or _flatten(_refs(value, "runtime")) != {value}):
-                raise RuntimeError(f"Unrecognized unused Flatpak ref: {value!r}")
-            refs.add(value)
-        return refs
-    except (GLib.Error, AttributeError, TypeError) as exc:
-        raise RuntimeError(f"Flatpak unused-ref query failed: {exc}") from exc
 
 
 def _flatten(refs: dict[str, set[str]]) -> set[str]:
@@ -107,39 +79,10 @@ def uninstall(scope: str, refs: set[str]) -> dict[str, set[str]] | None:
     return after
 
 
-def remove_unused(scope: str) -> bool:
+def remove_unused(scope: str) -> None:
     before_apps = inventory(scope)
     before_runtimes = runtime_refs(scope)
-    while True:
-        targets = unused_refs(scope)
-        if not targets <= before_runtimes:
-            raise RuntimeError("Unused Flatpak refs do not match runtime inventory; stopped")
-        if not targets:
-            return True
-
-        print(f"Unused Flatpak runtimes in {scope} scope:", file=sys.stderr)
-        for ref in sorted(targets):
-            print(f"  {ref}", file=sys.stderr)
-        print("Remove unused Flatpak runtimes? (y/N)", file=sys.stderr)
-        if input().strip().lower() not in ("y", "yes"):
-            return False
-        if (inventory(scope) != before_apps or runtime_refs(scope) != before_runtimes
-                or unused_refs(scope) != targets):
-            raise RuntimeError("Flatpak inventory or unused refs changed during confirmation; stopped")
-
-        result = subprocess.run(["flatpak", "uninstall", f"--{scope}", "--unused", "--assumeyes"],
-                                capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
-        for output in (result.stdout, result.stderr):
-            if output:
-                print(output.rstrip(), file=sys.stderr)
-        if result.returncode:
-            raise RuntimeError(f"Flatpak unused cleanup failed ({result.returncode})")
-        after_runtimes = runtime_refs(scope)
-        removed = before_runtimes - after_runtimes
-        if (inventory(scope) != before_apps or not after_runtimes <= before_runtimes
-                or not removed <= targets):
-            raise RuntimeError("Unexpected Flatpak inventory change during cleanup")
-        if "Nothing unused to uninstall" in result.stdout.splitlines() or not removed:
-            raise RuntimeError("Cannot verify Flatpak unused runtime removal; stopped")
-        # Strict progress bounds the loop. Each new batch needs fresh consent.
-        before_runtimes = after_runtimes
+    # Native Flatpak displays and confirms the complete transaction, including related refs.
+    subprocess.run(["flatpak", "uninstall", f"--{scope}", "--unused"], check=True)
+    if inventory(scope) != before_apps or not runtime_refs(scope) <= before_runtimes:
+        raise RuntimeError("Unexpected Flatpak inventory change during cleanup")
